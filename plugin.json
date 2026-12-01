@@ -2,7 +2,7 @@
   "name": "finder-explorer",
   "displayName": "文件资源管理器",
   "description": "Antigravity 文件资源管理器插件（Windows 原生适配，兼容 macOS/Linux）：自动识别并按各自工作区归档真实产物，支持产出后自动以消息流内嵌文件卡片展示，以及在侧边栏浏览工作区、磁盘驱动器与对话 Artifact，双击任意文件即可在系统资源管理器中弹出并高亮定位。",
-  "version": "1.3.0",
+  "version": "1.3.1",
   "author": {
     "name": "Xjz616",
     "url": "https://github.com/Xjz616"

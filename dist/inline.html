@@ -440,22 +440,38 @@
 
       async function copyText(text) {
         try {
+          await callServerTool('copy_to_clipboard', { text });
+          showStatus('已复制文件路径');
+          return;
+        } catch {
+          // Fall back to browser clipboard APIs below.
+        }
+        try {
           if (navigator.clipboard && navigator.clipboard.writeText) {
             await navigator.clipboard.writeText(text);
-          } else {
-            const ta = document.createElement('textarea');
-            ta.value = text;
-            ta.style.position = 'fixed';
-            ta.style.opacity = '0';
-            document.body.appendChild(ta);
-            ta.select();
-            document.execCommand('copy');
-            document.body.removeChild(ta);
+            showStatus('已复制文件路径');
+            return;
           }
-          showStatus('已复制文件路径');
         } catch {
-          showStatus('复制失败', true);
+          // Fall back to execCommand below.
         }
+        try {
+          const ta = document.createElement('textarea');
+          ta.value = text;
+          ta.style.position = 'fixed';
+          ta.style.opacity = '0';
+          document.body.appendChild(ta);
+          ta.select();
+          const ok = document.execCommand('copy');
+          document.body.removeChild(ta);
+          if (ok) {
+            showStatus('已复制文件路径');
+            return;
+          }
+        } catch {
+          // Handled below.
+        }
+        showStatus('复制失败，当前环境限制剪贴板', true);
       }
 
       function reportSize() {
@@ -643,7 +659,7 @@
         try {
           const initRes = await sendRequest('ui/initialize', {
             protocolVersion: '2026-01-26',
-            appInfo: { name: 'Finder Inline Card', version: '1.2.0' },
+            appInfo: { name: 'Finder Inline Card', version: '1.3.1' },
             appCapabilities: {},
           });
           if (initRes && initRes.hostContext) applyHostContext(initRes.hostContext);

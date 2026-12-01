@@ -1047,22 +1047,38 @@
 
       async function copyPath(targetPath) {
         try {
+          await callServerTool('copy_to_clipboard', { text: targetPath });
+          showToast('已复制文件路径');
+          return;
+        } catch {
+          // Fall back to browser clipboard APIs below.
+        }
+        try {
           if (navigator.clipboard && navigator.clipboard.writeText) {
             await navigator.clipboard.writeText(targetPath);
-          } else {
-            const ta = document.createElement('textarea');
-            ta.value = targetPath;
-            ta.style.position = 'fixed';
-            ta.style.opacity = '0';
-            document.body.appendChild(ta);
-            ta.select();
-            document.execCommand('copy');
-            document.body.removeChild(ta);
+            showToast('已复制文件路径');
+            return;
           }
-          showToast('已复制文件路径');
         } catch {
-          showToast('复制失败，当前环境限制剪贴板', true);
+          // Fall back to execCommand below.
         }
+        try {
+          const ta = document.createElement('textarea');
+          ta.value = targetPath;
+          ta.style.position = 'fixed';
+          ta.style.opacity = '0';
+          document.body.appendChild(ta);
+          ta.select();
+          const ok = document.execCommand('copy');
+          document.body.removeChild(ta);
+          if (ok) {
+            showToast('已复制文件路径');
+            return;
+          }
+        } catch {
+          // Handled below.
+        }
+        showToast('复制失败，当前环境限制剪贴板', true);
       }
 
       function renderTabsAndToolbar() {
@@ -1576,7 +1592,7 @@
         try {
           const initResult = await sendRequest('ui/initialize', {
             protocolVersion: '2026-01-26',
-            appInfo: { name: 'Finder Explorer', version: '1.2.0' },
+            appInfo: { name: 'Finder Explorer', version: '1.3.1' },
             appCapabilities: {},
           });
           if (initResult && initResult.hostContext) {

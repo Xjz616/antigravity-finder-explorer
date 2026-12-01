@@ -8,6 +8,8 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
   buildBreadcrumbs,
+  buildClipboardAction,
+  buildOpenAction,
   buildRevealAction,
   expandPath,
   getPlatformInfo,
@@ -116,6 +118,47 @@ test('buildRevealAction selects safe command per platform and path shape', () =>
   assert.deepEqual(linuxAction.args, ['/home/alice']);
 });
 
+test('buildOpenAction selects -FilePath and unquoted OpenAs_RunDLL fallback on Windows', () => {
+  const winFile = buildOpenAction('E:\\My Work\\中文 报告.mjs', { platform: 'win32', isDirectory: false });
+  assert.equal(winFile.kind, 'powershell-open');
+  assert.equal(winFile.command, 'powershell.exe');
+  assert.ok(winFile.args.includes('Start-Process -FilePath $env:AGY_OPEN_TARGET -ErrorAction Stop'));
+  assert.equal(winFile.envKey, 'AGY_OPEN_TARGET');
+  assert.equal(winFile.target, 'E:\\My Work\\中文 报告.mjs');
+  assert.equal(winFile.fallback.command, 'rundll32.exe');
+  assert.deepEqual(winFile.fallback.args, ['shell32.dll,OpenAs_RunDLL E:\\My Work\\中文 报告.mjs']);
+  assert.equal(winFile.fallback.options.windowsVerbatimArguments, true);
+
+  const winDir = buildOpenAction('E:\\My Work', { platform: 'win32', isDirectory: true });
+  assert.equal(winDir.kind, 'spawn');
+  assert.equal(winDir.command, 'explorer.exe');
+  assert.deepEqual(winDir.args, ['E:\\My Work']);
+
+  const macFile = buildOpenAction('/Users/alice/a.txt', { platform: 'darwin', isDirectory: false });
+  assert.equal(macFile.command, 'open');
+
+  const linuxFile = buildOpenAction('/home/alice/a.txt', { platform: 'linux', isDirectory: false });
+  assert.equal(linuxFile.command, 'xdg-open');
+});
+
+test('buildClipboardAction selects STA Set-Clipboard on Windows and stdin tools on POSIX', () => {
+  const winClip = buildClipboardAction('E:\\My Work\\中文.txt', { platform: 'win32' });
+  assert.equal(winClip.kind, 'powershell-clipboard');
+  assert.equal(winClip.command, 'powershell.exe');
+  assert.equal(winClip.args[0], '-STA');
+  assert.ok(winClip.args.includes('Set-Clipboard -Value $env:AGY_CLIPBOARD_TEXT -ErrorAction Stop'));
+  assert.equal(winClip.envKey, 'AGY_CLIPBOARD_TEXT');
+  assert.equal(winClip.text, 'E:\\My Work\\中文.txt');
+
+  const macClip = buildClipboardAction('/tmp/a.txt', { platform: 'darwin' });
+  assert.equal(macClip.candidates[0].command, 'pbcopy');
+
+  const linuxClip = buildClipboardAction('/tmp/a.txt', { platform: 'linux' });
+  assert.deepEqual(linuxClip.candidates.map((c) => c.command), ['wl-copy', 'xclip', 'xsel']);
+
+  assert.throws(() => buildClipboardAction('', { platform: 'win32' }));
+});
+
 test('getPlatformInfo returns expected metadata', () => {
   const win = getPlatformInfo('win32');
   assert.equal(win.isWindows, true);
@@ -187,10 +230,12 @@ test('MCP server end-to-end stdio protocol test', async () => {
     await rpc('ping');
 
     const toolsRes = await rpc('tools/list');
-    assert.equal(toolsRes.tools.length, 7);
+    assert.equal(toolsRes.tools.length, 8);
     const openTool = toolsRes.tools.find((t) => t.name === 'open_finder_browser');
     assert.equal(openTool._meta.ui.resourceUri, 'ui://finder-explorer/app.html');
     assert.equal(openTool._meta['com.google.antigravity/ui'].entrypoints.length, 2);
+    const clipTool = toolsRes.tools.find((t) => t.name === 'copy_to_clipboard');
+    assert.deepEqual(clipTool._meta.ui.visibility, ['app']);
 
     const resourcesRes = await rpc('resources/list');
     assert.equal(resourcesRes.resources.length, 2);
@@ -256,6 +301,18 @@ test('MCP server end-to-end stdio protocol test', async () => {
       arguments: { path: path.join(workDir, 'does-not-exist.txt') },
     });
     assert.equal(missingReveal.isError, true);
+
+    const missingOpen = await rpc('tools/call', {
+      name: 'open_in_system',
+      arguments: { path: path.join(workDir, 'does-not-exist.txt') },
+    });
+    assert.equal(missingOpen.isError, true);
+
+    const emptyClip = await rpc('tools/call', {
+      name: 'copy_to_clipboard',
+      arguments: { text: '' },
+    });
+    assert.equal(emptyClip.isError, true);
 
     child.stdin.end();
     const exitCode = await new Promise((resolve) => child.once('exit', resolve));

@@ -424,57 +424,202 @@ export async function revealInFileManager(targetPath, opts = {}) {
 }
 
 /**
- * 用系统默认应用程序打开文件或直接打开目录窗口。
+ * 构造用系统默认程序打开文件或目录的动作描述（纯函数，便于单元测试）。
  */
-export async function openInSystem(targetPath) {
-  const resolved = path.resolve(targetPath);
+export function buildOpenAction(targetPath, opts = {}) {
+  const platform = opts.platform ?? process.platform;
+  const isDirectory = Boolean(opts.isDirectory);
+  const pathMod = getPathModule(platform);
+  const resolved = pathMod.resolve(targetPath);
+
   if (/[\0\r\n]/.test(resolved)) {
     throw new Error('路径包含非法控制字符');
   }
 
-  if (process.platform === 'win32') {
-    let isDir = false;
-    try {
-      isDir = fs.statSync(resolved).isDirectory();
-    } catch {
-      isDir = false;
-    }
-
-    if (isDir) {
-      await spawnDetached('explorer.exe', [resolved]);
-      return;
-    }
-
-    try {
-      await execFileAsync(
-        'powershell.exe',
-        [
-          '-NoProfile',
-          '-NonInteractive',
-          '-WindowStyle',
-          'Hidden',
-          '-Command',
-          'Start-Process -LiteralPath $env:AGY_OPEN_TARGET',
-        ],
-        {
-          env: {
-            ...process.env,
-            AGY_OPEN_TARGET: resolved,
-          },
-          windowsHide: true,
-          timeout: 10000,
+  if (platform === 'win32') {
+    if (isDirectory) {
+      return {
+        kind: 'spawn',
+        command: 'explorer.exe',
+        args: [resolved],
+        options: {
+          detached: true,
+          stdio: 'ignore',
+          windowsHide: false,
         },
-      );
+      };
+    }
+
+    return {
+      kind: 'powershell-open',
+      command: 'powershell.exe',
+      args: [
+        '-NoProfile',
+        '-NonInteractive',
+        '-WindowStyle',
+        'Hidden',
+        '-Command',
+        'Start-Process -FilePath $env:AGY_OPEN_TARGET -ErrorAction Stop',
+      ],
+      envKey: 'AGY_OPEN_TARGET',
+      target: resolved,
+      fallback: {
+        command: 'rundll32.exe',
+        args: [`shell32.dll,OpenAs_RunDLL ${resolved}`],
+        options: {
+          windowsVerbatimArguments: true,
+          detached: true,
+          stdio: 'ignore',
+          windowsHide: false,
+        },
+      },
+    };
+  }
+
+  if (platform === 'darwin') {
+    return {
+      kind: 'execFile',
+      command: 'open',
+      args: [resolved],
+    };
+  }
+
+  return {
+    kind: 'execFile',
+    command: 'xdg-open',
+    args: [resolved],
+  };
+}
+
+/**
+ * 用系统默认应用程序打开文件或直接打开目录窗口。
+ */
+export async function openInSystem(targetPath) {
+  const resolved = path.resolve(targetPath);
+  let isDir = false;
+  try {
+    isDir = fs.statSync(resolved).isDirectory();
+  } catch {
+    isDir = false;
+  }
+
+  const action = buildOpenAction(resolved, {
+    platform: process.platform,
+    isDirectory: isDir,
+  });
+
+  if (action.kind === 'spawn') {
+    await spawnDetached(action.command, action.args, action.options);
+    return;
+  }
+
+  if (action.kind === 'powershell-open') {
+    try {
+      await execFileAsync(action.command, action.args, {
+        env: {
+          ...process.env,
+          [action.envKey]: action.target,
+        },
+        windowsHide: true,
+        timeout: 10000,
+      });
     } catch {
-      await spawnDetached('rundll32.exe', ['shell32.dll,OpenAs_RunDLL', resolved]);
+      await spawnDetached(action.fallback.command, action.fallback.args, action.fallback.options);
     }
     return;
   }
 
-  if (process.platform === 'darwin') {
-    await execFileAsync('open', [resolved]);
+  await execFileAsync(action.command, action.args);
+}
+
+/**
+ * 构造写入系统剪贴板的动作描述（纯函数，便于单元测试）。
+ */
+export function buildClipboardAction(text, opts = {}) {
+  const platform = opts.platform ?? process.platform;
+  if (typeof text !== 'string' || text.length === 0) {
+    throw new Error('剪贴板内容不能为空');
+  }
+
+  if (platform === 'win32') {
+    return {
+      kind: 'powershell-clipboard',
+      command: 'powershell.exe',
+      args: [
+        '-STA',
+        '-NoProfile',
+        '-NonInteractive',
+        '-WindowStyle',
+        'Hidden',
+        '-Command',
+        'Set-Clipboard -Value $env:AGY_CLIPBOARD_TEXT -ErrorAction Stop',
+      ],
+      envKey: 'AGY_CLIPBOARD_TEXT',
+      text,
+    };
+  }
+
+  if (platform === 'darwin') {
+    return {
+      kind: 'stdin-candidates',
+      candidates: [{ command: 'pbcopy', args: [] }],
+      text,
+    };
+  }
+
+  return {
+    kind: 'stdin-candidates',
+    candidates: [
+      { command: 'wl-copy', args: [] },
+      { command: 'xclip', args: ['-selection', 'clipboard'] },
+      { command: 'xsel', args: ['--clipboard', '--input'] },
+    ],
+    text,
+  };
+}
+
+function writeStdinCommand(command, args, text) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, { stdio: ['pipe', 'ignore', 'pipe'] });
+    let stderr = '';
+    child.stderr?.on('data', (chunk) => {
+      stderr += chunk.toString();
+    });
+    child.once('error', reject);
+    child.once('close', (code) => {
+      if (code === 0) resolve();
+      else reject(new Error(stderr.trim() || `${command} exited with code ${code}`));
+    });
+    child.stdin.end(text, 'utf8');
+  });
+}
+
+/**
+ * 将文本写入操作系统原生剪贴板。
+ */
+export async function copyToClipboard(text) {
+  const action = buildClipboardAction(text, { platform: process.platform });
+
+  if (action.kind === 'powershell-clipboard') {
+    await execFileAsync(action.command, action.args, {
+      env: {
+        ...process.env,
+        [action.envKey]: action.text,
+      },
+      windowsHide: true,
+      timeout: 10000,
+    });
     return;
   }
 
-  await execFileAsync('xdg-open', [resolved]);
+  let lastError = null;
+  for (const candidate of action.candidates) {
+    try {
+      await writeStdinCommand(candidate.command, candidate.args, action.text);
+      return;
+    } catch (err) {
+      lastError = err;
+    }
+  }
+  throw lastError || new Error('当前系统没有可用的剪贴板工具');
 }

@@ -6,6 +6,7 @@ import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import {
   buildBreadcrumbs,
+  copyToClipboard,
   expandPath,
   getPlatformInfo,
   getWindowsDrives,
@@ -30,7 +31,7 @@ const PLUGIN_ROOT = path.resolve(__dirname, '..');
 export const APP_URI = 'ui://finder-explorer/app.html';
 export const INLINE_URI = 'ui://finder-explorer/inline.html';
 export const APP_MIME_TYPE = 'text/html;profile=mcp-app';
-export const SERVER_INFO = { name: 'finder-explorer', version: '1.3.0' };
+export const SERVER_INFO = { name: 'finder-explorer', version: '1.3.1' };
 
 const SKIP_SCAN_DIRS = new Set([
   '.git',
@@ -900,6 +901,23 @@ export const TOOLS = [
       },
     },
   },
+  {
+    name: 'copy_to_clipboard',
+    title: '复制文本到系统剪贴板',
+    description: '将文件路径等文本写入操作系统原生剪贴板，绕过浏览器 iframe 剪贴板权限限制。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        text: { type: 'string' },
+      },
+      required: ['text'],
+    },
+    _meta: {
+      ui: {
+        visibility: ['app'],
+      },
+    },
+  },
 ];
 
 export async function handleToolCall(name, args = {}) {
@@ -1043,6 +1061,21 @@ export async function handleToolCall(name, args = {}) {
     return {
       content: [{ type: 'text', text: `已用系统默认方式打开：${targetPath}` }],
       structuredContent: { ok: true, path: targetPath, action: 'open', platform: currentPlatform },
+    };
+  }
+
+  if (name === 'copy_to_clipboard') {
+    const text = typeof args.text === 'string' ? args.text : '';
+    if (!text) {
+      return {
+        isError: true,
+        content: [{ type: 'text', text: '剪贴板内容不能为空' }],
+      };
+    }
+    await copyToClipboard(text);
+    return {
+      content: [{ type: 'text', text: '已复制到系统剪贴板' }],
+      structuredContent: { ok: true, length: text.length },
     };
   }
 
