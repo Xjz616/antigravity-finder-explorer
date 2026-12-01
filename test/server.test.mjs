@@ -14,6 +14,14 @@ import {
   isHiddenEntry,
   normalizePathKey,
 } from '../server/platform.mjs';
+import {
+  isIgnoredWorkspaceDir,
+  isNoiseOutputPath,
+  loadWorkspaceState,
+  recordWorkspaces,
+  resolveWorkspaceForFile,
+} from '../server/workspace-store.mjs';
+import { handleHookPayload } from '../server/hook.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
@@ -221,9 +229,15 @@ test('MCP server end-to-end stdio protocol test', async () => {
 
     const artifactsRes = await rpc('tools/call', {
       name: 'get_recent_artifacts',
-      arguments: {},
+      arguments: { scope: 'brain' },
     });
     assert.ok(artifactsRes.structuredContent.artifacts.items.some((i) => i.name === 'summary.md'));
+
+    const wsArtifactsRes = await rpc('tools/call', {
+      name: 'get_recent_artifacts',
+      arguments: { scope: 'workspace' },
+    });
+    assert.ok(wsArtifactsRes.structuredContent.artifacts.items.some((i) => i.name === 'hello.md'));
 
     const prefsRes = await rpc('tools/call', {
       name: 'update_browser_prefs',
@@ -246,6 +260,210 @@ test('MCP server end-to-end stdio protocol test', async () => {
     child.stdin.end();
     const exitCode = await new Promise((resolve) => child.once('exit', resolve));
     assert.equal(exitCode, 0);
+  } finally {
+    rl.close();
+    if (!child.killed) child.kill();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('workspace-store deduplicates workspaces, ignores brain/system dirs, and resolves file workspace', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-ws-store-'));
+  const dataDir = path.join(tmpDir, 'data');
+  const wsA = path.join(tmpDir, 'proj-a');
+  const wsB = path.join(tmpDir, 'proj-b');
+  fs.mkdirSync(path.join(wsA, 'src'), { recursive: true });
+  fs.mkdirSync(wsB, { recursive: true });
+  const fileInA = path.join(wsA, 'src', 'app.js');
+  fs.writeFileSync(fileInA, 'console.log(1);\n', 'utf8');
+
+  try {
+    const state = recordWorkspaces(dataDir, [wsA, wsB, wsA.toUpperCase()], { pluginRoot: REPO_ROOT });
+    assert.equal(state.workspaces.length, 2);
+    assert.equal(normalizePathKey(state.activeWorkspace), normalizePathKey(wsA));
+
+    assert.equal(resolveWorkspaceForFile(fileInA, state.workspaces, wsB), wsA);
+    assert.equal(isIgnoredWorkspaceDir(os.homedir(), REPO_ROOT), true);
+    assert.equal(isIgnoredWorkspaceDir(path.join(os.homedir(), '.gemini', 'antigravity', 'brain'), REPO_ROOT), true);
+
+    assert.equal(isNoiseOutputPath(path.join(wsA, 'node_modules', 'pkg', 'index.js')), true);
+    assert.equal(isNoiseOutputPath(path.join(wsA, '.system_generated', 'out.txt')), true);
+    assert.equal(isNoiseOutputPath(fileInA), false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('hook.mjs tracks workspaces, outputs, and enforces Stop card reminder once', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-hook-test-'));
+  const dataDir = path.join(tmpDir, 'data');
+  const wsA = path.join(tmpDir, 'ws-a');
+  const wsB = path.join(tmpDir, 'ws-b');
+  fs.mkdirSync(wsA, { recursive: true });
+  fs.mkdirSync(wsB, { recursive: true });
+  const outB = path.join(wsB, 'report.md');
+  fs.writeFileSync(outB, '# Report\n', 'utf8');
+  const convId = 'conv-hook-1';
+
+  try {
+    assert.deepEqual(
+      handleHookPayload({ hookEventName: 'SessionStart', workspacePaths: [wsA], conversationId: convId }, { dataDir, pluginRoot: REPO_ROOT }),
+      {},
+    );
+    assert.deepEqual(
+      handleHookPayload({
+        hookEventName: 'PreInvocation',
+        workspacePaths: [wsB],
+        conversationId: convId,
+        invocationNum: 1,
+        lastUserInput: 'generate report',
+      }, { dataDir, pluginRoot: REPO_ROOT }),
+      {},
+    );
+    assert.deepEqual(
+      handleHookPayload({
+        hookEventName: 'PostToolUse',
+        workspacePaths: [wsB],
+        conversationId: convId,
+        toolCall: { name: 'write_file', args: { Path: outB } },
+      }, { dataDir, pluginRoot: REPO_ROOT }),
+      {},
+    );
+
+    const stop1 = handleHookPayload({
+      hookEventName: 'Stop',
+      conversationId: convId,
+      terminationReason: 'NO_TOOL_CALL',
+      continuationActive: false,
+    }, { dataDir, pluginRoot: REPO_ROOT });
+    assert.equal(stop1.decision, 'continue');
+    assert.ok(stop1.reason.includes('report.md'));
+
+    // Guard against infinite loop if Stop fires again with continuationActive or remindedOnce
+    assert.deepEqual(
+      handleHookPayload({
+        hookEventName: 'Stop',
+        conversationId: convId,
+        terminationReason: 'NO_TOOL_CALL',
+        continuationActive: true,
+      }, { dataDir, pluginRoot: REPO_ROOT }),
+      {},
+    );
+
+    // New turn after showing inline card passes Stop cleanly
+    handleHookPayload({
+      hookEventName: 'PreInvocation',
+      workspacePaths: [wsB],
+      conversationId: convId,
+      invocationNum: 2,
+      lastUserInput: 'second turn',
+    }, { dataDir, pluginRoot: REPO_ROOT });
+    handleHookPayload({
+      hookEventName: 'PostToolUse',
+      workspacePaths: [wsB],
+      conversationId: convId,
+      toolCall: { name: 'write_file', args: { Path: outB } },
+    }, { dataDir, pluginRoot: REPO_ROOT });
+    handleHookPayload({
+      hookEventName: 'PostToolUse',
+      workspacePaths: [wsB],
+      conversationId: convId,
+      toolCall: { name: 'mcp_finder-explorer_finder_show_files_inline', args: { paths: [outB] } },
+    }, { dataDir, pluginRoot: REPO_ROOT });
+
+    assert.deepEqual(
+      handleHookPayload({
+        hookEventName: 'Stop',
+        conversationId: convId,
+        terminationReason: 'NO_TOOL_CALL',
+        continuationActive: false,
+      }, { dataDir, pluginRoot: REPO_ROOT }),
+      {},
+    );
+
+    const wsState = loadWorkspaceState(dataDir);
+    assert.equal(normalizePathKey(wsState.activeWorkspace), normalizePathKey(wsB));
+    assert.ok(wsState.outputs.some((o) => normalizePathKey(o.path) === normalizePathKey(outB)));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('MCP server prioritizes activeWorkspace and separates outputs across workspaces', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-multi-ws-'));
+  const dataDir = path.join(tmpDir, 'data');
+  const wsA = path.join(tmpDir, 'ws-alpha');
+  const wsB = path.join(tmpDir, 'ws-beta');
+  const brainDir = path.join(tmpDir, 'brain');
+  const convDir = path.join(brainDir, 'conv-99');
+  fs.mkdirSync(wsA, { recursive: true });
+  fs.mkdirSync(wsB, { recursive: true });
+  fs.mkdirSync(convDir, { recursive: true });
+  const fileA = path.join(wsA, 'alpha.md');
+  const fileB = path.join(wsB, 'beta.md');
+  fs.writeFileSync(fileA, 'alpha', 'utf8');
+  fs.writeFileSync(fileB, 'beta', 'utf8');
+  fs.writeFileSync(path.join(convDir, 'artifact.md'), 'art', 'utf8');
+
+  // Seed workspace state via hook
+  handleHookPayload({ hookEventName: 'SessionStart', workspacePaths: [wsA], conversationId: 'c1' }, { dataDir, pluginRoot: REPO_ROOT });
+  handleHookPayload({ hookEventName: 'SessionStart', workspacePaths: [wsB], conversationId: 'c2' }, { dataDir, pluginRoot: REPO_ROOT });
+
+  const child = spawn(process.execPath, [SERVER_PATH, `--data_dir=${dataDir}`], {
+    cwd: tmpDir,
+    env: { ...process.env, ANTIGRAVITY_APP_DATA_DIR: tmpDir },
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  const rl = readline.createInterface({ input: child.stdout, crlfDelay: Infinity });
+  const pending = new Map();
+  let nextId = 1;
+  rl.on('line', (line) => {
+    const trimmed = line.trim();
+    if (!trimmed) return;
+    const msg = JSON.parse(trimmed);
+    if (msg.id !== undefined && pending.has(msg.id)) {
+      const { resolve, reject } = pending.get(msg.id);
+      pending.delete(msg.id);
+      if (msg.error) reject(new Error(msg.error.message));
+      else resolve(msg.result);
+    }
+  });
+  function rpc(method, params = {}) {
+    const id = nextId++;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        pending.delete(id);
+        reject(new Error(`RPC timeout: ${method}`));
+      }, 5000);
+      pending.set(id, {
+        resolve: (res) => { clearTimeout(timer); resolve(res); },
+        reject: (err) => { clearTimeout(timer); reject(err); },
+      });
+      child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
+    });
+  }
+
+  try {
+    await rpc('initialize', { protocolVersion: '2025-03-26' });
+    const browserRes = await rpc('tools/call', { name: 'open_finder_browser', arguments: {} });
+    assert.equal(normalizePathKey(browserRes.structuredContent.listing.currentPath), normalizePathKey(wsB));
+    assert.equal(browserRes.structuredContent.roots[0].category, 'workspace');
+    assert.equal(browserRes.structuredContent.roots[browserRes.structuredContent.roots.length - 1].category, 'artifacts');
+
+    const wsBOut = await rpc('tools/call', { name: 'get_recent_artifacts', arguments: { scope: 'workspace' } });
+    assert.ok(wsBOut.structuredContent.artifacts.items.some((i) => i.name === 'beta.md' && i.workspaceName === 'ws-beta'));
+    assert.equal(wsBOut.structuredContent.artifacts.items.some((i) => i.name === 'alpha.md'), false);
+
+    const allOut = await rpc('tools/call', { name: 'get_recent_artifacts', arguments: { scope: 'all_workspaces' } });
+    assert.ok(allOut.structuredContent.artifacts.items.some((i) => i.name === 'alpha.md'));
+    assert.ok(allOut.structuredContent.artifacts.items.some((i) => i.name === 'beta.md'));
+
+    await rpc('tools/call', { name: 'show_files_inline', arguments: { paths: [fileA] } });
+    const wsStateAfter = loadWorkspaceState(dataDir);
+    assert.ok(wsStateAfter.outputs.some((o) => normalizePathKey(o.path) === normalizePathKey(fileA) && o.source === 'inline_card'));
+
+    child.stdin.end();
+    await new Promise((resolve) => child.once('exit', resolve));
   } finally {
     rl.close();
     if (!child.killed) child.kill();

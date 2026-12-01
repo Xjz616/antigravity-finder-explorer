@@ -5,7 +5,12 @@
       "args": [
         "${PLUGIN_ROOT}/server/index.mjs",
         "--data_dir=${PLUGIN_DATA}"
-      ]
+      ],
+      "tools": {
+        "show_files_inline": {
+          "eager": true
+        }
+      }
     }
   }
 }

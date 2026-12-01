@@ -553,6 +553,49 @@
       background: var(--text-danger);
       color: #fff;
     }
+
+    .scope-bar {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .scope-btn {
+      border: 1px solid var(--border-primary);
+      background: var(--bg-secondary);
+      color: var(--text-secondary);
+      border-radius: 6px;
+      padding: 3px 9px;
+      font-size: 11.5px;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+
+    .scope-btn:hover {
+      color: var(--text-primary);
+      border-color: var(--ring-primary);
+    }
+
+    .scope-btn.active {
+      background: var(--bg-info);
+      color: var(--text-info);
+      border-color: transparent;
+      font-weight: 600;
+    }
+
+    .scope-select {
+      flex: 1;
+      min-width: 120px;
+      height: 26px;
+      border: 1px solid var(--border-primary);
+      border-radius: 6px;
+      background: var(--bg-primary);
+      color: var(--text-primary);
+      font-size: 11.5px;
+      padding: 0 6px;
+      outline: none;
+    }
   </style>
 </head>
 <body>
@@ -560,7 +603,7 @@
     <div class="header">
       <div class="tabs">
         <button class="tab-btn active" id="tab-dir" type="button">目录浏览</button>
-        <button class="tab-btn" id="tab-artifacts" type="button">最近产出</button>
+        <button class="tab-btn" id="tab-artifacts" type="button">工作区产出</button>
       </div>
       <div class="header-actions">
         <button class="pill-btn primary" id="btn-reveal-current" type="button" title="在资源管理器中打开当前目录">资源管理器打开当前</button>
@@ -590,6 +633,12 @@
     </div>
 
     <div class="toolbar">
+      <div class="scope-bar" id="scope-bar" style="display:none;">
+        <button class="scope-btn active" id="scope-current" type="button">当前工作区</button>
+        <button class="scope-btn" id="scope-all" type="button">全部工作区</button>
+        <button class="scope-btn" id="scope-brain" type="button">对话 Artifact (brain)</button>
+        <select class="scope-select" id="sel-workspace" style="display:none;" title="选择指定工作区"></select>
+      </div>
       <div class="path-row" id="path-row">
         <button class="icon-btn" id="btn-up" type="button" title="返回上级目录">↑</button>
         <div class="breadcrumbs" id="breadcrumbs" title="点击面包屑跳转，点击右侧编辑完整路径"></div>
@@ -633,6 +682,10 @@
         entries: [],
         artifacts: [],
         roots: [],
+        workspaces: [],
+        activeWorkspace: null,
+        artifactScope: 'workspace', // 'workspace' | 'all_workspaces' | 'brain'
+        selectedWorkspace: null,
         platform: {
           os: 'win32',
           isWindows: true,
@@ -808,6 +861,11 @@
         wrapInternal: document.getElementById('wrap-internal'),
         chkInternal: document.getElementById('chk-internal'),
         rootsBar: document.getElementById('roots-bar'),
+        scopeBar: document.getElementById('scope-bar'),
+        scopeCurrent: document.getElementById('scope-current'),
+        scopeAll: document.getElementById('scope-all'),
+        scopeBrain: document.getElementById('scope-brain'),
+        selWorkspace: document.getElementById('sel-workspace'),
         pathRow: document.getElementById('path-row'),
         btnUp: document.getElementById('btn-up'),
         breadcrumbs: document.getElementById('breadcrumbs'),
@@ -898,6 +956,8 @@
         }
         if (sc.mode) state.mode = sc.mode;
         if (Array.isArray(sc.roots)) state.roots = sc.roots;
+        if (Array.isArray(sc.workspaces)) state.workspaces = sc.workspaces;
+        if (sc.activeWorkspace !== undefined) state.activeWorkspace = sc.activeWorkspace;
         if (sc.prefs) {
           state.prefs = { ...state.prefs, ...sc.prefs };
           el.chkHidden.checked = Boolean(state.prefs.showHidden);
@@ -912,6 +972,16 @@
           state.truncated = Boolean(sc.listing.truncated);
         }
         if (sc.artifacts) {
+          if (sc.artifacts.scope) state.artifactScope = sc.artifacts.scope;
+          if (sc.artifacts.selectedWorkspace !== undefined) {
+            state.selectedWorkspace = sc.artifacts.selectedWorkspace;
+          }
+          if (Array.isArray(sc.artifacts.workspaces)) {
+            state.workspaces = sc.artifacts.workspaces;
+          }
+          if (sc.artifacts.activeWorkspace !== undefined) {
+            state.activeWorkspace = sc.artifacts.activeWorkspace;
+          }
           state.artifacts = sc.artifacts.items || [];
         }
         if (sc.highlightPath) {
@@ -938,6 +1008,8 @@
       async function loadArtifacts() {
         try {
           const res = await callServerTool('get_recent_artifacts', {
+            scope: state.artifactScope,
+            workspacePath: state.artifactScope === 'workspace' ? (state.selectedWorkspace || undefined) : undefined,
             includeInternal: state.includeInternal,
             query: state.query,
           });
@@ -999,12 +1071,42 @@
         el.tabDir.classList.toggle('active', isDirMode);
         el.tabArtifacts.classList.toggle('active', !isDirMode);
         el.pathRow.style.display = isDirMode ? 'flex' : 'none';
+        el.scopeBar.style.display = isDirMode ? 'none' : 'flex';
         el.selSort.style.display = isDirMode ? 'inline-block' : 'none';
         el.btnRevealCurrent.style.display = isDirMode ? 'inline-flex' : 'none';
         el.wrapInternal.style.display = isDirMode ? 'none' : 'inline-flex';
-        el.hintText.textContent = isDirMode
-          ? `提示：双击文件在${fm}高亮显示；双击文件夹` + (state.prefs.folderDoubleClick === 'reveal' ? `在${fm}定位` : '进入目录')
-          : `提示：已自动扫描 ~/.gemini/antigravity/brain，双击任意产物在${fm}中定位`;
+
+        if (!isDirMode) {
+          el.scopeCurrent.classList.toggle('active', state.artifactScope === 'workspace');
+          el.scopeAll.classList.toggle('active', state.artifactScope === 'all_workspaces');
+          el.scopeBrain.classList.toggle('active', state.artifactScope === 'brain');
+
+          const showSelect = state.artifactScope === 'workspace' && state.workspaces.length > 0;
+          el.selWorkspace.style.display = showSelect ? 'inline-block' : 'none';
+          if (showSelect) {
+            el.selWorkspace.innerHTML = '';
+            const currentTarget = state.selectedWorkspace || state.activeWorkspace;
+            for (const ws of state.workspaces) {
+              const opt = document.createElement('option');
+              opt.value = ws.path;
+              const isAct = samePath(ws.path, state.activeWorkspace);
+              opt.textContent = isAct ? `${ws.name} (当前)` : ws.name;
+              if (samePath(ws.path, currentTarget)) opt.selected = true;
+              el.selWorkspace.appendChild(opt);
+            }
+          }
+        }
+
+        if (isDirMode) {
+          el.hintText.textContent = `提示：双击文件在${fm}高亮显示；双击文件夹` + (state.prefs.folderDoubleClick === 'reveal' ? `在${fm}定位` : '进入目录');
+        } else if (state.artifactScope === 'brain') {
+          el.hintText.textContent = `提示：当前展示对话 Artifact (brain)，双击任意文件在${fm}中定位`;
+        } else if (state.artifactScope === 'all_workspaces') {
+          el.hintText.textContent = `提示：当前聚合展示全部已访问工作区产物，双击任意文件在${fm}中定位`;
+        } else {
+          const wsName = getBaseName(state.selectedWorkspace || state.activeWorkspace) || '当前工作区';
+          el.hintText.textContent = `提示：当前展示工作区「${wsName}」中的最近产物，双击任意文件在${fm}中定位`;
+        }
       }
 
       function renderRoots() {
@@ -1137,11 +1239,41 @@
         if (!items || items.length === 0) {
           const empty = document.createElement('div');
           empty.className = 'empty-state';
-          empty.textContent = state.query
-            ? `没有匹配 “${state.query}” 的文件`
-            : isDirMode
-              ? '当前目录为空（或文件被隐藏，可在右上角 ⚙ 开启显示隐藏文件）'
-              : '暂未发现 Antigravity 产物文件';
+          if (state.query) {
+            empty.textContent = `没有匹配 “${state.query}” 的文件`;
+          } else if (isDirMode) {
+            empty.textContent = '当前目录为空（或文件被隐藏，可在右上角 ⚙ 开启显示隐藏文件）';
+          } else if (state.artifactScope === 'workspace' && !state.selectedWorkspace && !state.activeWorkspace) {
+            const msg = document.createElement('div');
+            msg.textContent = '暂未捕获到当前工作区（新会话触发或使用目录浏览后会自动记录）';
+            empty.appendChild(msg);
+            const btnWrap = document.createElement('div');
+            btnWrap.style.display = 'flex';
+            btnWrap.style.gap = '8px';
+            btnWrap.style.marginTop = '8px';
+            const btnToDir = document.createElement('button');
+            btnToDir.type = 'button';
+            btnToDir.className = 'pill-btn';
+            btnToDir.textContent = '切到目录浏览';
+            btnToDir.addEventListener('click', () => {
+              state.mode = 'directory';
+              loadDirectory(state.currentPath);
+            });
+            const btnToBrain = document.createElement('button');
+            btnToBrain.type = 'button';
+            btnToBrain.className = 'pill-btn';
+            btnToBrain.textContent = '查看对话 Artifact';
+            btnToBrain.addEventListener('click', () => {
+              state.artifactScope = 'brain';
+              renderAll();
+              loadArtifacts();
+            });
+            btnWrap.appendChild(btnToDir);
+            btnWrap.appendChild(btnToBrain);
+            empty.appendChild(btnWrap);
+          } else {
+            empty.textContent = '当前范围暂未发现产物文件';
+          }
           container.appendChild(empty);
           return;
         }
@@ -1178,6 +1310,20 @@
             nameLine.appendChild(sym);
           }
 
+          if (!isDirMode && item.isTrackedOutput) {
+            const trk = document.createElement('span');
+            trk.className = 'tag-pill current-conv';
+            trk.textContent = '新产出';
+            nameLine.appendChild(trk);
+          }
+
+          if (!isDirMode && item.workspaceName) {
+            const wsTag = document.createElement('span');
+            wsTag.className = 'tag-pill';
+            wsTag.textContent = item.workspaceName;
+            nameLine.appendChild(wsTag);
+          }
+
           if (!isDirMode && item.isCurrentConversation) {
             const cur = document.createElement('span');
             cur.className = 'tag-pill current-conv';
@@ -1190,7 +1336,9 @@
           if (!isDirMode) {
             const sub = document.createElement('div');
             sub.className = 'file-sub';
-            sub.textContent = `${item.conversationId.slice(0, 8)} · ${item.relativePath}`;
+            sub.textContent = item.conversationId
+              ? `${item.conversationId.slice(0, 8)} · ${item.relativePath}`
+              : (item.relativePath || item.path);
             main.appendChild(sub);
           }
 
@@ -1256,6 +1404,32 @@
       el.tabArtifacts.addEventListener('click', () => {
         if (state.mode === 'artifacts') return;
         state.mode = 'artifacts';
+        renderAll();
+        loadArtifacts();
+      });
+
+      el.scopeCurrent.addEventListener('click', () => {
+        state.artifactScope = 'workspace';
+        state.selectedWorkspace = state.activeWorkspace;
+        renderAll();
+        loadArtifacts();
+      });
+
+      el.scopeAll.addEventListener('click', () => {
+        state.artifactScope = 'all_workspaces';
+        renderAll();
+        loadArtifacts();
+      });
+
+      el.scopeBrain.addEventListener('click', () => {
+        state.artifactScope = 'brain';
+        renderAll();
+        loadArtifacts();
+      });
+
+      el.selWorkspace.addEventListener('change', () => {
+        state.artifactScope = 'workspace';
+        state.selectedWorkspace = el.selWorkspace.value || null;
         renderAll();
         loadArtifacts();
       });

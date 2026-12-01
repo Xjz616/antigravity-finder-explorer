@@ -17,9 +17,14 @@
 
 ---
 
-## 二、Windows 适配亮点
+## 二、Windows 与工作区适配亮点
 
 - **零 `bash` / 零第三方依赖**：`mcp_config.json` 直接通过 `node "${PLUGIN_ROOT}/server/index.mjs"` 启动，无需 Git Bash、WSL 或 `npm install`。
+- **自动识别各工作区真实产物（v1.3.0）**：
+  - 通过 `hooks.json` + `server/hook.mjs` 监听 `SessionStart`、`PreInvocation`、`PostToolUse`，自动捕获每个会话的真实工作区路径与写文件产物，按所属工作区持久化归档到 `${PLUGIN_DATA}/workspace-state.json`；
+  - 侧边栏默认打开**当前活跃工作区**，第二标签页 **「工作区产出」** 支持一键切换「当前工作区」「全部工作区」「指定工作区」或「对话 Artifact (brain)」。
+- **产物自动卡片展示（v1.3.0）**：
+  - `show_files_inline` 配置为 `"eager": true` 常驻上下文，配合 `rules/AGENTS.md` 硬性规则与 `Stop` 钩子兜底提醒，确保生成/修改产物后自动在消息流中附带可双击定位的文件卡片。
 - **稳健的 Windows 资源管理器高亮定位（`server/platform.mjs`）**：
   - 普通路径使用 `spawn('explorer.exe', ['/select,"<path>"'], { windowsVerbatimArguments: true, detached: true })`，彻底解决路径含空格时引号被转义错位及 `explorer.exe` 返回 exit code `1` 误报失败的问题；
   - 路径包含逗号 `,` 时，自动切换为隐藏窗口的 PowerShell 调用 Win32 `SHParseDisplayName` + `SHOpenFolderAndSelectItems` 原生高亮选中（通过环境变量传参，免疫编码与特殊字符）；
@@ -52,11 +57,14 @@ flowchart LR
 ```text
 antigravity-finder-explorer/
 ├── plugin.json                         # 插件清单（名称、描述、图标、推荐提示词）
-├── mcp_config.json                     # MCP 服务注册配置（直接调用 node，引用 ${PLUGIN_ROOT} 与 ${PLUGIN_DATA}）
+├── mcp_config.json                     # MCP 服务注册配置（直接调用 node，show_files_inline 设为 eager）
+├── hooks.json                          # 生命周期钩子配置（自动追踪工作区、产物与未出卡兜底提醒）
 ├── package.json                        # 零依赖工程脚本（test / install:local）
 ├── server/
 │   ├── index.mjs                       # 零依赖 Node.js MCP Server（tools + resources）
-│   └── platform.mjs                    # 跨平台路径、驱动器、隐藏文件与系统唤起适配层
+│   ├── platform.mjs                    # 跨平台路径、驱动器、隐藏文件与系统唤起适配层
+│   ├── workspace-store.mjs             # 跨会话工作区与产物归档持久化模块
+│   └── hook.mjs                        # SessionStart / PreInvocation / PostToolUse / Stop 钩子脚本
 ├── dist/
 │   ├── inline.html                     # 消息流内嵌文件卡片（单文件自包含）
 │   └── app.html                        # 侧边栏/全局文件资源管理器（单文件自包含）

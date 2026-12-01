@@ -15,6 +15,13 @@ import {
   openInSystem,
   revealInFileManager,
 } from './platform.mjs';
+import {
+  isIgnoredWorkspaceDir,
+  isNoiseOutputPath,
+  loadWorkspaceState,
+  recordOutputFiles,
+  resolvePluginDataDir,
+} from './workspace-store.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -23,7 +30,22 @@ const PLUGIN_ROOT = path.resolve(__dirname, '..');
 export const APP_URI = 'ui://finder-explorer/app.html';
 export const INLINE_URI = 'ui://finder-explorer/inline.html';
 export const APP_MIME_TYPE = 'text/html;profile=mcp-app';
-export const SERVER_INFO = { name: 'finder-explorer', version: '1.2.0' };
+export const SERVER_INFO = { name: 'finder-explorer', version: '1.3.0' };
+
+const SKIP_SCAN_DIRS = new Set([
+  '.git',
+  'node_modules',
+  '__pycache__',
+  '.venv',
+  'venv',
+  'target',
+  '.next',
+  '.cache',
+  '.idea',
+  '.vscode',
+  '.gradle',
+  'dist-cache',
+]);
 
 export function parseArgs(argv) {
   let dataDir = null;
@@ -48,7 +70,8 @@ export function parseArgs(argv) {
 }
 
 const { dataDir: DATA_DIR } = parseArgs(process.argv.slice(2));
-const STATE_FILE = DATA_DIR ? path.join(DATA_DIR, 'state.json') : null;
+const EFFECTIVE_DATA_DIR = resolvePluginDataDir(DATA_DIR);
+const STATE_FILE = path.join(EFFECTIVE_DATA_DIR, 'state.json');
 
 function loadState() {
   const defaults = {
@@ -113,22 +136,17 @@ function isDirectoryPath(targetPath) {
 function isUsefulWorkspaceCwd(cwd, home) {
   if (!cwd) return false;
   if (isFilesystemRoot(cwd)) return false;
+  if (isIgnoredWorkspaceDir(cwd, PLUGIN_ROOT)) return false;
   const cwdKey = normalizePathKey(cwd);
   if (cwdKey === normalizePathKey(PLUGIN_ROOT) || cwdKey === normalizePathKey(home)) {
     return false;
-  }
-  if (process.platform === 'win32') {
-    const winRoot = process.env.SystemRoot || 'C:\\Windows';
-    const sys32 = path.join(winRoot, 'System32');
-    if (cwdKey === normalizePathKey(winRoot) || cwdKey === normalizePathKey(sys32)) {
-      return false;
-    }
   }
   return isDirectoryPath(cwd);
 }
 
 export function getQuickRoots() {
   const home = os.homedir();
+  const wsState = loadWorkspaceState(EFFECTIVE_DATA_DIR);
   const roots = [];
   const seen = new Set();
 
@@ -142,43 +160,22 @@ export function getQuickRoots() {
   };
 
   const cwd = process.cwd();
+  const activeWs = wsState.activeWorkspace && isDirectoryPath(wsState.activeWorkspace)
+    ? wsState.activeWorkspace
+    : (isUsefulWorkspaceCwd(cwd, home) ? cwd : null);
+
+  if (activeWs) {
+    pushRoot(path.basename(activeWs) || '当前工作区', activeWs, 'workspace', '当前工作区');
+  }
+
+  for (const ws of wsState.workspaces) {
+    if (ws?.path) {
+      pushRoot(ws.name || path.basename(ws.path) || ws.path, ws.path, 'workspace', '工作区');
+    }
+  }
+
   if (isUsefulWorkspaceCwd(cwd, home)) {
     pushRoot(path.basename(cwd) || '当前工作区', cwd, 'workspace', '工作区');
-  }
-
-  const convId = process.env.ANTIGRAVITY_CONVERSATION_ID;
-  if (convId) {
-    pushRoot('当前会话产物', path.join(getBrainDir(), convId), 'artifacts', '产物');
-  }
-
-  pushRoot('反重力产出目录 (brain)', getBrainDir(), 'artifacts', '产物');
-
-  const projectsDir = path.join(home, 'Projects');
-  if (isDirectoryPath(projectsDir)) {
-    pushRoot('Projects', projectsDir, 'workspace', '目录');
-    try {
-      const projEntries = fs
-        .readdirSync(projectsDir, { withFileTypes: true })
-        .filter((d) => d.isDirectory() && !d.name.startsWith('.'))
-        .map((d) => {
-          const full = path.join(projectsDir, d.name);
-          let mtimeMs = 0;
-          try {
-            mtimeMs = fs.statSync(full).mtimeMs;
-          } catch {
-            mtimeMs = 0;
-          }
-          return { name: d.name, full, mtimeMs };
-        })
-        .sort((a, b) => b.mtimeMs - a.mtimeMs)
-        .slice(0, 6);
-
-      for (const proj of projEntries) {
-        pushRoot(proj.name, proj.full, 'recent-project', '项目');
-      }
-    } catch {
-      // Ignore unreadable Projects directory.
-    }
   }
 
   for (const p of appState.pinnedPaths) {
@@ -217,6 +214,8 @@ export function getQuickRoots() {
     }
   }
 
+  pushRoot('对话 Artifact (brain)', getBrainDir(), 'artifacts', 'Artifact');
+
   return roots;
 }
 
@@ -226,15 +225,32 @@ function resolveDefaultPath(requestedPath) {
     if (isDirectoryPath(resolved)) return resolved;
     if (pathExists(resolved)) return path.dirname(resolved);
   }
-  if (appState.lastPath && isDirectoryPath(appState.lastPath)) {
+
+  const wsState = loadWorkspaceState(EFFECTIVE_DATA_DIR);
+  if (wsState.activeWorkspace && isDirectoryPath(wsState.activeWorkspace)) {
+    return wsState.activeWorkspace;
+  }
+
+  const brainKey = normalizePathKey(getBrainDir());
+  if (
+    appState.lastPath &&
+    isDirectoryPath(appState.lastPath) &&
+    normalizePathKey(appState.lastPath) !== brainKey
+  ) {
     return appState.lastPath;
   }
+
   const cwd = process.cwd();
   if (isUsefulWorkspaceCwd(cwd, os.homedir())) {
     return cwd;
   }
-  const brain = getBrainDir();
-  if (isDirectoryPath(brain)) return brain;
+
+  for (const ws of wsState.workspaces) {
+    if (ws?.path && isDirectoryPath(ws.path)) {
+      return ws.path;
+    }
+  }
+
   return os.homedir();
 }
 
@@ -335,7 +351,7 @@ export function readDirectoryEntries(dirPath, options = {}) {
   };
 }
 
-function collectRecentArtifacts({ includeInternal = false, query = '', limit = 150 } = {}) {
+function collectBrainArtifacts({ includeInternal = false, query = '', limit = 150 } = {}) {
   const brainDir = getBrainDir();
   if (!isDirectoryPath(brainDir)) {
     return { brainDir, items: [], totalConversations: 0 };
@@ -415,6 +431,173 @@ function collectRecentArtifacts({ includeInternal = false, query = '', limit = 1
   };
 }
 
+export function collectWorkspaceOutputs({
+  scope = 'workspace',
+  workspacePath = null,
+  includeInternal = false,
+  query = '',
+  limit = 150,
+} = {}) {
+  const wsState = loadWorkspaceState(EFFECTIVE_DATA_DIR);
+  const validWorkspaces = wsState.workspaces.filter((w) => w?.path && isDirectoryPath(w.path));
+  const activeWorkspace = wsState.activeWorkspace && isDirectoryPath(wsState.activeWorkspace)
+    ? wsState.activeWorkspace
+    : (isUsefulWorkspaceCwd(process.cwd(), os.homedir()) ? process.cwd() : (validWorkspaces[0]?.path || null));
+
+  if (scope === 'brain') {
+    const brain = collectBrainArtifacts({ includeInternal, query, limit });
+    return {
+      scope: 'brain',
+      brainDir: brain.brainDir,
+      activeWorkspace,
+      selectedWorkspace: null,
+      workspaces: validWorkspaces,
+      totalConversations: brain.totalConversations,
+      items: brain.items,
+    };
+  }
+
+  const normalizedQuery = query.trim().toLowerCase();
+  const targetWorkspaces = [];
+  const targetKeys = new Set();
+
+  const addTargetWs = (rawPath) => {
+    if (!rawPath) return;
+    const resolved = expandPath(rawPath);
+    const key = normalizePathKey(resolved);
+    if (!key || targetKeys.has(key) || !isDirectoryPath(resolved)) return;
+    targetKeys.add(key);
+    targetWorkspaces.push(resolved);
+  };
+
+  if (scope === 'all_workspaces') {
+    for (const w of validWorkspaces.slice(0, 10)) {
+      addTargetWs(w.path);
+    }
+    if (targetWorkspaces.length === 0 && activeWorkspace) {
+      addTargetWs(activeWorkspace);
+    }
+  } else {
+    if (workspacePath) {
+      addTargetWs(workspacePath);
+    } else if (activeWorkspace) {
+      addTargetWs(activeWorkspace);
+    }
+  }
+
+  const selectedWorkspace = scope === 'workspace' ? (targetWorkspaces[0] || null) : null;
+  const itemByKey = new Map();
+
+  // 1. Merge tracked outputs recorded by hooks / inline cards
+  for (const out of wsState.outputs) {
+    if (!out?.path || !out?.workspacePath) continue;
+    const wsKey = normalizePathKey(out.workspacePath);
+    if (targetKeys.size > 0 && !targetKeys.has(wsKey)) continue;
+    if (!includeInternal && isNoiseOutputPath(out.path)) continue;
+
+    try {
+      const st = fs.statSync(out.path);
+      if (!st.isFile()) continue;
+      const rel = path.relative(out.workspacePath, out.path) || out.name;
+      const wsName = out.workspaceName || path.basename(out.workspacePath) || out.workspacePath;
+      if (normalizedQuery) {
+        const hay = `${out.name} ${rel} ${wsName}`.toLowerCase();
+        if (!hay.includes(normalizedQuery)) continue;
+      }
+      itemByKey.set(normalizePathKey(out.path), {
+        name: out.name || path.basename(out.path),
+        path: out.path,
+        relativePath: rel,
+        workspacePath: out.workspacePath,
+        workspaceName: wsName,
+        size: st.size,
+        mtimeMs: Math.max(st.mtimeMs, out.updatedAt || 0),
+        ext: path.extname(out.path).toLowerCase(),
+        isTrackedOutput: true,
+        source: out.source || 'hook',
+      });
+    } catch {
+      // Ignore deleted or unreadable tracked file.
+    }
+  }
+
+  // 2. Scan target workspace directory trees
+  for (const wsRoot of targetWorkspaces) {
+    const wsName = path.basename(wsRoot) || wsRoot;
+    let visited = 0;
+
+    const walkWs = (dir, depth) => {
+      if (depth > 4 || visited >= 1500) return;
+      let children;
+      try {
+        children = fs.readdirSync(dir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+
+      for (const entry of children) {
+        if (visited >= 1500) break;
+        visited += 1;
+
+        if (entry.isDirectory()) {
+          if (SKIP_SCAN_DIRS.has(entry.name)) continue;
+          if (!includeInternal && isHiddenEntry(entry.name)) continue;
+          walkWs(path.join(dir, entry.name), depth + 1);
+          continue;
+        }
+        if (!entry.isFile()) continue;
+
+        const fullPath = path.join(dir, entry.name);
+        if (!includeInternal && (isHiddenEntry(entry.name) || isNoiseOutputPath(fullPath))) {
+          continue;
+        }
+
+        const rel = path.relative(wsRoot, fullPath) || entry.name;
+        if (normalizedQuery) {
+          const hay = `${entry.name} ${rel} ${wsName}`.toLowerCase();
+          if (!hay.includes(normalizedQuery)) continue;
+        }
+
+        const key = normalizePathKey(fullPath);
+        if (itemByKey.has(key)) continue;
+
+        try {
+          const st = fs.statSync(fullPath);
+          itemByKey.set(key, {
+            name: entry.name,
+            path: fullPath,
+            relativePath: rel,
+            workspacePath: wsRoot,
+            workspaceName: wsName,
+            size: st.size,
+            mtimeMs: st.mtimeMs,
+            ext: path.extname(entry.name).toLowerCase(),
+            isTrackedOutput: false,
+            source: 'workspace_scan',
+          });
+        } catch {
+          // Ignore unreadable file.
+        }
+      }
+    };
+
+    walkWs(wsRoot, 0);
+  }
+
+  const items = Array.from(itemByKey.values())
+    .sort((a, b) => b.mtimeMs - a.mtimeMs)
+    .slice(0, limit);
+
+  return {
+    scope,
+    brainDir: getBrainDir(),
+    activeWorkspace,
+    selectedWorkspace,
+    workspaces: validWorkspaces,
+    items,
+  };
+}
+
 function readAppHtml() {
   const htmlPath = process.env.FINDER_EXPLORER_APP_HTML || path.join(PLUGIN_ROOT, 'dist', 'app.html');
   return fs.readFileSync(htmlPath, 'utf8');
@@ -429,6 +612,7 @@ export function buildInlineItems(args = {}) {
   const rawPaths = Array.isArray(args.paths) ? args.paths.filter((p) => typeof p === 'string' && p.trim()) : [];
   if (rawPaths.length > 0) {
     const items = [];
+    const existingFiles = [];
     for (const raw of rawPaths.slice(0, 50)) {
       const resolved = expandPath(raw);
       if (!resolved) continue;
@@ -453,6 +637,9 @@ export function buildInlineItems(args = {}) {
             // Broken symlink
           }
         }
+        if (!isDirectory) {
+          existingFiles.push(resolved);
+        }
       } catch {
         exists = false;
       }
@@ -468,6 +655,14 @@ export function buildInlineItems(args = {}) {
         ext: isDirectory ? '' : path.extname(resolved).toLowerCase(),
       });
     }
+
+    if (existingFiles.length > 0) {
+      recordOutputFiles(EFFECTIVE_DATA_DIR, existingFiles, {
+        source: 'inline_card',
+        markTurnProduced: false,
+      });
+    }
+
     return {
       title: args.title || '产出文件列表',
       sourceDir: items[0]?.parentDir || null,
@@ -496,9 +691,30 @@ export function buildInlineItems(args = {}) {
     };
   }
 
-  const recent = collectRecentArtifacts({ limit: 15 });
+  const wsRecent = collectWorkspaceOutputs({ scope: 'workspace', limit: 15 });
+  if (wsRecent.items.length > 0) {
+    return {
+      title: args.title || `工作区最近产出（${path.basename(wsRecent.selectedWorkspace || '') || '当前工作区'}）`,
+      sourceDir: wsRecent.selectedWorkspace || wsRecent.activeWorkspace,
+      items: wsRecent.items.map((item) => ({
+        name: item.name,
+        path: item.path,
+        parentDir: path.dirname(item.path),
+        exists: true,
+        isDirectory: false,
+        isSymlink: false,
+        size: item.size,
+        mtimeMs: item.mtimeMs,
+        ext: item.ext,
+        subLabel: item.relativePath,
+      })),
+      platform: getPlatformInfo(),
+    };
+  }
+
+  const recent = collectBrainArtifacts({ limit: 15 });
   return {
-    title: args.title || '最近 Antigravity 产出文件',
+    title: args.title || '最近对话 Artifact 文件',
     sourceDir: recent.brainDir,
     items: recent.items.map((item) => ({
       name: item.name,
@@ -524,7 +740,7 @@ export const TOOLS = [
     name: 'open_finder_browser',
     title: browserEntryTitle,
     description:
-      `打开${browserEntryTitle}面板（侧边栏或全局视图），浏览当前工作区与反重力产出目录，双击任意文件即可弹出系统${platformMeta.fileManagerName}并高亮定位该文件。`,
+      `打开${browserEntryTitle}面板（侧边栏或全局视图），默认浏览当前活跃工作区并按各自工作区归档产物，双击任意文件即可弹出系统${platformMeta.fileManagerName}并高亮定位该文件。`,
     inputSchema: {
       type: 'object',
       properties: {
@@ -535,7 +751,16 @@ export const TOOLS = [
         mode: {
           type: 'string',
           enum: ['directory', 'artifacts'],
-          description: '可选：初始视图模式（directory 目录浏览，artifacts 最近反重力产出）',
+          description: '可选：初始视图模式（directory 目录浏览，artifacts 工作区产出）',
+        },
+        scope: {
+          type: 'string',
+          enum: ['workspace', 'all_workspaces', 'brain'],
+          description: '可选：产出视图范围（workspace 当前工作区，all_workspaces 全部工作区，brain 对话 Artifact）',
+        },
+        workspacePath: {
+          type: 'string',
+          description: '可选：指定要查看产出的工作区目录绝对路径',
         },
       },
     },
@@ -602,11 +827,13 @@ export const TOOLS = [
   },
   {
     name: 'get_recent_artifacts',
-    title: '获取最近反重力产出',
-    description: '扫描 ~/.gemini/antigravity/brain 下的最近产出文件列表。',
+    title: '按工作区获取最近产出',
+    description: '按工作区获取最近产出文件（支持当前工作区、全部工作区或对话 Artifact）。',
     inputSchema: {
       type: 'object',
       properties: {
+        scope: { type: 'string', enum: ['workspace', 'all_workspaces', 'brain'] },
+        workspacePath: { type: 'string' },
         includeInternal: { type: 'boolean' },
         query: { type: 'string' },
       },
@@ -693,13 +920,20 @@ export async function handleToolCall(name, args = {}) {
 
   if (name === 'open_finder_browser') {
     const mode = args.mode === 'artifacts' ? 'artifacts' : 'directory';
+    const scope = args.scope || 'workspace';
     const targetPath = resolveDefaultPath(args.path);
     const listing = readDirectoryEntries(targetPath, {
       showHidden: appState.showHidden,
       limit: 300,
     });
-    const artifacts = mode === 'artifacts' ? collectRecentArtifacts() : null;
+    const artifacts = mode === 'artifacts'
+      ? collectWorkspaceOutputs({
+          scope,
+          workspacePath: args.workspacePath || null,
+        })
+      : null;
     const roots = getQuickRoots();
+    const wsState = loadWorkspaceState(EFFECTIVE_DATA_DIR);
 
     if (args.path && isDirectoryPath(targetPath)) {
       appState.lastPath = targetPath;
@@ -718,6 +952,8 @@ export async function handleToolCall(name, args = {}) {
         listing,
         artifacts,
         roots,
+        workspaces: wsState.workspaces,
+        activeWorkspace: wsState.activeWorkspace,
         platform: currentPlatform,
         prefs: {
           showHidden: appState.showHidden,
@@ -742,11 +978,15 @@ export async function handleToolCall(name, args = {}) {
     appState.lastPath = listing.currentPath;
     saveState(appState);
 
+    const wsState = loadWorkspaceState(EFFECTIVE_DATA_DIR);
+
     return {
       content: [{ type: 'text', text: `${listing.currentPath} (${listing.totalCount})` }],
       structuredContent: {
         listing,
         roots: getQuickRoots(),
+        workspaces: wsState.workspaces,
+        activeWorkspace: wsState.activeWorkspace,
         platform: currentPlatform,
         prefs: {
           showHidden: appState.showHidden,
@@ -758,7 +998,9 @@ export async function handleToolCall(name, args = {}) {
   }
 
   if (name === 'get_recent_artifacts') {
-    const artifacts = collectRecentArtifacts({
+    const artifacts = collectWorkspaceOutputs({
+      scope: args.scope || 'workspace',
+      workspacePath: args.workspacePath || null,
       includeInternal: Boolean(args.includeInternal),
       query: args.query || '',
     });
@@ -767,6 +1009,8 @@ export async function handleToolCall(name, args = {}) {
       structuredContent: {
         artifacts,
         roots: getQuickRoots(),
+        workspaces: artifacts.workspaces,
+        activeWorkspace: artifacts.activeWorkspace,
         platform: currentPlatform,
       },
     };
@@ -822,6 +1066,7 @@ export async function handleToolCall(name, args = {}) {
       appState.pinnedPaths = appState.pinnedPaths.filter((p) => normalizePathKey(p) !== resolvedKey);
     }
     saveState(appState);
+    const wsState = loadWorkspaceState(EFFECTIVE_DATA_DIR);
     return {
       content: [{ type: 'text', text: '偏好已保存' }],
       structuredContent: {
@@ -831,6 +1076,8 @@ export async function handleToolCall(name, args = {}) {
           pinnedPaths: appState.pinnedPaths,
         },
         roots: getQuickRoots(),
+        workspaces: wsState.workspaces,
+        activeWorkspace: wsState.activeWorkspace,
         platform: currentPlatform,
       },
     };

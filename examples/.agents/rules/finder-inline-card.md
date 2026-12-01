@@ -5,14 +5,14 @@ description: 所有重要产出内容统一通过 finder-explorer 内嵌文件�
 
 # 重要产出内嵌卡片展示规则
 
-当在当前工作区完成任务并产出**重要内容 / 交付物**时，统一通过 `finder-explorer_finder` MCP 服务的 `show_files_inline` 工具在消息流中展示可交互的文件卡片，方便用户直接在聊天记录里双击定位到 Windows 文件资源管理器（或 macOS 访达）：
+当在当前工作区完成任务并产出**重要内容 / 交付物**时，**必须**通过 `finder-explorer_finder` MCP 服务的 `show_files_inline` 工具在消息流中展示可交互的文件卡片，方便用户直接在聊天记录里双击定位到 Windows 文件资源管理器（或 macOS 访达）：
 
 1. **必须使用卡片的场景**：
-   - 生成或导出了用户关心的文档、报告、方案（`.md` / `.pdf` / `.docx` 等）、Artifact 产物；
-   - 创建了可交付的代码脚本、配置文件、数据文件或图片/媒体等重要产出；
+   - 创建、修改或导出了用户关心的文档、报告、方案（`.md` / `.pdf` / `.docx` 等）、Artifact 产物；
+   - 创建或更新了可交付的代码脚本、配置文件、数据文件或图片/媒体等重要产出；
    - 用户明确询问产出文件位置或要求展示结果文件列表。
 2. **调用方式**：
-   - 在最终汇报前调用 `call_mcp_tool`（`ServerName: "finder-explorer_finder"`, `ToolName: "show_files_inline"`）；
+   - 在最终汇报前直接调用 `show_files_inline`（或 `call_mcp_tool`，`ServerName: "finder-explorer_finder"`, `ToolName: "show_files_inline"`）；
    - `paths` 传入所有重要产出文件的**绝对路径数组**；
    - `title` 传入简短清晰的标题（例如 `"重要产出文件（双击在资源管理器中定位）"`）。
 3. **过滤与合并原则**：

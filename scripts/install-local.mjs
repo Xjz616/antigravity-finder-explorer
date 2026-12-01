@@ -7,7 +7,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
 const targetDir = path.join(os.homedir(), '.gemini', 'config', 'plugins', 'finder-explorer');
 
-const RUNTIME_FILES = ['plugin.json', 'mcp_config.json', 'README.md', 'LICENSE'];
+const RUNTIME_FILES = ['plugin.json', 'mcp_config.json', 'hooks.json', 'README.md', 'LICENSE'];
 const RUNTIME_DIRS = ['assets', 'server', 'dist', 'rules', 'examples'];
 
 function copyDirRecursive(src, dest) {

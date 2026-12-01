@@ -1,0 +1,37 @@
+{
+  "finder-explorer-workspace-and-card": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "node ./server/hook.mjs",
+        "timeout": 5
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "node ./server/hook.mjs",
+        "timeout": 5
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "write_file|edit_file|.*apply_edits.*|.*show_files_inline.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./server/hook.mjs",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "node ./server/hook.mjs",
+        "timeout": 5
+      }
+    ]
+  }
+}
