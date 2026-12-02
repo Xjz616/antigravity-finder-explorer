@@ -23,8 +23,9 @@
 - **自动识别各工作区真实产物（v1.3.0）**：
   - 通过 `hooks.json` + `server/hook.mjs` 监听 `SessionStart`、`PreInvocation`、`PostToolUse`，自动捕获每个会话的真实工作区路径与写文件产物，按所属工作区持久化归档到 `${PLUGIN_DATA}/workspace-state.json`；
   - 侧边栏默认打开**当前活跃工作区**，第二标签页 **「工作区产出」** 支持一键切换「当前工作区」「全部工作区」「指定工作区」或「对话 Artifact (brain)」。
-- **产物自动卡片展示（v1.3.0）**：
-  - `show_files_inline` 配置为 `"eager": true` 常驻上下文，配合 `rules/AGENTS.md` 硬性规则与 `Stop` 钩子兜底提醒，确保生成/修改产物后自动在消息流中附带可双击定位的文件卡片。
+- **钩子自动展示产物清单、零模型额度消耗（v1.3.2）**：
+  - 改文件后由 `PostInvocation` 钩子通过 `metadata.user_markdown`（`systemMessage: ""`）直接在界面内嵌本轮产物文件清单（`file:///` 编码链接 + 上级相对目录），不触发额外模型回合、不消耗额度；
+  - 原 `show_files_inline` 交互卡片完整保留，仅在用户明确要求「用卡片展示 / 在消息里列出文件」时按需调用。
 - **稳健的 Windows 资源管理器高亮定位（`server/platform.mjs`）**：
   - 普通路径使用 `spawn('explorer.exe', ['/select,"<path>"'], { windowsVerbatimArguments: true, detached: true })`，彻底解决路径含空格时引号被转义错位及 `explorer.exe` 返回 exit code `1` 误报失败的问题；
   - 路径包含逗号 `,` 时，自动切换为隐藏窗口的 PowerShell 调用 Win32 `SHParseDisplayName` + `SHOpenFolderAndSelectItems` 原生高亮选中（通过环境变量传参，免疫编码与特殊字符）；
@@ -58,17 +59,17 @@ flowchart LR
 antigravity-finder-explorer/
 ├── plugin.json                         # 插件清单（名称、描述、图标、推荐提示词）
 ├── mcp_config.json                     # MCP 服务注册配置（直接调用 node，show_files_inline 设为 eager）
-├── hooks.json                          # 生命周期钩子配置（自动追踪工作区、产物与未出卡兜底提醒）
+├── hooks.json                          # 生命周期钩子配置（自动追踪工作区并通过 PostInvocation 零额度展示产物清单）
 ├── package.json                        # 零依赖工程脚本（test / install:local）
 ├── server/
 │   ├── index.mjs                       # 零依赖 Node.js MCP Server（tools + resources）
 │   ├── platform.mjs                    # 跨平台路径、驱动器、隐藏文件与系统唤起适配层
 │   ├── workspace-store.mjs             # 跨会话工作区与产物归档持久化模块
-│   └── hook.mjs                        # SessionStart / PreInvocation / PostToolUse / Stop 钩子脚本
+│   └── hook.mjs                        # SessionStart / PreInvocation / PostToolUse / PostInvocation / Stop 钩子脚本
 ├── dist/
 │   ├── inline.html                     # 消息流内嵌文件卡片（单文件自包含）
 │   └── app.html                        # 侧边栏/全局文件资源管理器（单文件自包含）
-├── rules/AGENTS.md                     # 插件内置全局规则：产出后自动展示卡片
+├── rules/AGENTS.md                     # 插件内置全局规则：按需调用卡片，默认由钩子自动展示清单
 ├── scripts/install-local.mjs           # 本地安装脚本（复制到 ~/.gemini/config/plugins/finder-explorer）
 ├── test/server.test.mjs                # 单元测试与端到端 stdio MCP 协议测试
 ├── assets/logo.svg                     # 插件图标
@@ -101,8 +102,8 @@ npm run install:local
 安装完成后，Antigravity 会自动发现并加载 `finder-explorer`（显示为 **文件资源管理器**，也可在插件管理页启用/停用，或将 `examples/.agents/rules/finder-inline-card.md` 复制到工作区的 `.agents/rules/`）。
 
 ### 使用方式
-- **消息流内嵌卡片**：让 Antigravity 生成文档、脚本、报告或产物后，回复末尾会自动附上文件卡片，**双击任意文件**即可弹出 Windows 文件资源管理器定位；也可以直接说“用卡片展示当前目录文件”。
-- **侧边栏文件资源管理器**：在右侧辅助栏点击 `+` → **文件资源管理器**（或左侧边栏 **文件资源管理器**），可切换 **目录浏览** 与 **最近产出**（自动扫描 `~/.gemini/antigravity/brain`），支持盘符直达、路径编辑（`Ctrl + L`）、收藏目录与关键字过滤。
+- **自动产物清单与按需卡片**：修改或生成文件后，`PostInvocation` 钩子会自动在界面展示本轮产物文件清单（零模型消耗）；当你需要可双击定位的交互式文件卡片时，直接说“用卡片展示当前目录文件 / 列出这些文件”即可触发 `show_files_inline`。
+- **侧边栏文件资源管理器**：在右侧辅助栏点击 `+` → **文件资源管理器**（或左侧边栏 **文件资源管理器**），可切换 **目录浏览** 与 **工作区产出**（支持当前工作区、全部工作区与对话 Artifact），支持盘符直达、路径编辑（`Ctrl + L`）、收藏目录与关键字过滤。
 
 ---
 

@@ -351,14 +351,15 @@ test('workspace-store deduplicates workspaces, ignores brain/system dirs, and re
   }
 });
 
-test('hook.mjs tracks workspaces, outputs, and enforces Stop card reminder once', () => {
+test('hook.mjs tracks workspaces, injects PostInvocation user_markdown once, and keeps Stop non-blocking', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-hook-test-'));
   const dataDir = path.join(tmpDir, 'data');
   const wsA = path.join(tmpDir, 'ws-a');
-  const wsB = path.join(tmpDir, 'ws-b');
+  const wsB = path.join(tmpDir, 'my workspace');
+  const subDir = path.join(wsB, 'sub dir');
   fs.mkdirSync(wsA, { recursive: true });
-  fs.mkdirSync(wsB, { recursive: true });
-  const outB = path.join(wsB, 'report.md');
+  fs.mkdirSync(subDir, { recursive: true });
+  const outB = path.join(subDir, 'my report.md');
   fs.writeFileSync(outB, '# Report\n', 'utf8');
   const convId = 'conv-hook-1';
 
@@ -387,47 +388,29 @@ test('hook.mjs tracks workspaces, outputs, and enforces Stop card reminder once'
       {},
     );
 
-    const stop1 = handleHookPayload({
-      hookEventName: 'Stop',
+    const post1 = handleHookPayload({
+      hookEventName: 'PostInvocation',
       conversationId: convId,
-      terminationReason: 'NO_TOOL_CALL',
-      continuationActive: false,
     }, { dataDir, pluginRoot: REPO_ROOT });
-    assert.equal(stop1.decision, 'continue');
-    assert.ok(stop1.reason.includes('report.md'));
+    assert.equal(Array.isArray(post1.injectSteps), true);
+    assert.equal(post1.injectSteps.length, 1);
+    assert.equal(post1.injectSteps[0].systemMessage.systemMessage, '');
+    const md = post1.injectSteps[0].systemMessage.metadata.user_markdown;
+    assert.ok(md.startsWith('📄 本轮产物文件\n'));
+    assert.ok(md.includes('[my report.md](file:///'));
+    assert.ok(md.includes('my%20workspace/sub%20dir/my%20report.md'));
+    assert.ok(md.endsWith(' sub dir'));
 
-    // Guard against infinite loop if Stop fires again with continuationActive or remindedOnce
+    // Second PostInvocation must not duplicate already-shown files
     assert.deepEqual(
       handleHookPayload({
-        hookEventName: 'Stop',
+        hookEventName: 'PostInvocation',
         conversationId: convId,
-        terminationReason: 'NO_TOOL_CALL',
-        continuationActive: true,
       }, { dataDir, pluginRoot: REPO_ROOT }),
       {},
     );
 
-    // New turn after showing inline card passes Stop cleanly
-    handleHookPayload({
-      hookEventName: 'PreInvocation',
-      workspacePaths: [wsB],
-      conversationId: convId,
-      invocationNum: 2,
-      lastUserInput: 'second turn',
-    }, { dataDir, pluginRoot: REPO_ROOT });
-    handleHookPayload({
-      hookEventName: 'PostToolUse',
-      workspacePaths: [wsB],
-      conversationId: convId,
-      toolCall: { name: 'write_file', args: { Path: outB } },
-    }, { dataDir, pluginRoot: REPO_ROOT });
-    handleHookPayload({
-      hookEventName: 'PostToolUse',
-      workspacePaths: [wsB],
-      conversationId: convId,
-      toolCall: { name: 'mcp_finder-explorer_finder_show_files_inline', args: { paths: [outB] } },
-    }, { dataDir, pluginRoot: REPO_ROOT });
-
+    // Stop must never block termination with continue
     assert.deepEqual(
       handleHookPayload({
         hookEventName: 'Stop',
@@ -438,7 +421,34 @@ test('hook.mjs tracks workspaces, outputs, and enforces Stop card reminder once'
       {},
     );
 
+    // Backward compatibility with legacy workspace-state.json missing inlineShownPaths
+    const statePath = path.join(dataDir, 'workspace-state.json');
+    const rawState = JSON.parse(fs.readFileSync(statePath, 'utf8'));
+    delete rawState.turns[convId].inlineShownPaths;
+    fs.writeFileSync(statePath, JSON.stringify(rawState, null, 2), 'utf8');
+    const compatState = loadWorkspaceState(dataDir);
+    assert.deepEqual(compatState.turns[convId].inlineShownPaths, []);
+
+    // New turn resets producedPaths & inlineShownPaths, and show_files_inline still marks cardShown
+    handleHookPayload({
+      hookEventName: 'PreInvocation',
+      workspacePaths: [wsB],
+      conversationId: convId,
+      invocationNum: 2,
+      lastUserInput: 'second turn',
+    }, { dataDir, pluginRoot: REPO_ROOT });
+    const resetState = loadWorkspaceState(dataDir);
+    assert.deepEqual(resetState.turns[convId].inlineShownPaths, []);
+
+    handleHookPayload({
+      hookEventName: 'PostToolUse',
+      workspacePaths: [wsB],
+      conversationId: convId,
+      toolCall: { name: 'mcp_finder-explorer_finder_show_files_inline', args: { paths: [outB] } },
+    }, { dataDir, pluginRoot: REPO_ROOT });
+
     const wsState = loadWorkspaceState(dataDir);
+    assert.equal(wsState.turns[convId].cardShown, true);
     assert.equal(normalizePathKey(wsState.activeWorkspace), normalizePathKey(wsB));
     assert.ok(wsState.outputs.some((o) => normalizePathKey(o.path) === normalizePathKey(outB)));
   } finally {

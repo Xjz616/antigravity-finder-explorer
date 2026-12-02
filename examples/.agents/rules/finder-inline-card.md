@@ -1,22 +1,9 @@
 ---
 trigger: always_on
-description: 所有重要产出内容统一通过 finder-explorer 内嵌文件卡片展示，支持在消息流中双击直接弹出 Windows 资源管理器（或 macOS 访达）高亮定位。
+description: 改文件后由 finder-explorer 钩子自动展示产物清单；仅在用户明确要求时调用 show_files_inline 卡片，定位文件时调用 reveal_in_finder。
 ---
 
-# 重要产出内嵌卡片展示规则
-
-当在当前工作区完成任务并产出**重要内容 / 交付物**时，**必须**通过 `finder-explorer_finder` MCP 服务的 `show_files_inline` 工具在消息流中展示可交互的文件卡片，方便用户直接在聊天记录里双击定位到 Windows 文件资源管理器（或 macOS 访达）：
-
-1. **必须使用卡片的场景**：
-   - 创建、修改或导出了用户关心的文档、报告、方案（`.md` / `.pdf` / `.docx` 等）、Artifact 产物；
-   - 创建或更新了可交付的代码脚本、配置文件、数据文件或图片/媒体等重要产出；
-   - 用户明确询问产出文件位置或要求展示结果文件列表。
-2. **调用方式**：
-   - 在最终汇报前直接调用 `show_files_inline`（或 `call_mcp_tool`，`ServerName: "finder-explorer_finder"`, `ToolName: "show_files_inline"`）；
-   - `paths` 传入所有重要产出文件的**绝对路径数组**；
-   - `title` 传入简短清晰的标题（例如 `"重要产出文件（双击在资源管理器中定位）"`）。
-3. **过滤与合并原则**：
-   - 一次回复末尾汇总调用一次即可，避免在中间执行步骤反复刷卡片；
-   - 仅包含用户真正需要查看、打开或交付的重要产出文件，不包含内部日志、临时缓存或无关依赖文件。
-4. **兜底说明**：
-   - 调用卡片的同时，在正文汇报中仍保留简洁的 `file://` 文件说明；若当前会话未加载 `finder-explorer_finder` MCP 服务，提示用户启用 `finder-explorer` 插件。
+# 文件卡片（finder-explorer）
+- 改文件后，插件钩子会自动在界面上显示产物文件清单，无需也不要主动调用 show_files_inline。
+- 只有用户明确要求「用卡片展示 / 在消息里列出文件」时才调用 show_files_inline（paths 填绝对路径数组，title 写简短标题）。
+- 用户要求在资源管理器中定位文件时，调用 reveal_in_finder。

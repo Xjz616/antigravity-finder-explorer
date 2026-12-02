@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { expandPath, normalizePathKey } from './platform.mjs';
 import {
   extractWrittenPathsFromToolCall,
@@ -49,6 +49,18 @@ function isWriteToolName(name) {
     lower === 'edit_file' ||
     lower.includes('apply_edits')
   );
+}
+
+function formatParentRelativeDir(filePath, baseWorkspace) {
+  const parentDir = path.dirname(filePath);
+  if (baseWorkspace) {
+    const rel = path.relative(baseWorkspace, parentDir);
+    if (rel === '') return '.';
+    if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) {
+      return rel.replace(/\\/g, '/');
+    }
+  }
+  return parentDir.replace(/\\/g, '/');
 }
 
 export function handleHookPayload(payload, opts = {}) {
@@ -122,41 +134,71 @@ export function handleHookPayload(payload, opts = {}) {
     return {};
   }
 
-  if (eventName === 'Stop') {
-    const reason = payload.terminationReason || payload.termination_reason || '';
-    const continuationActive = Boolean(payload.continuationActive ?? payload.continuation_active);
-    if (reason !== 'NO_TOOL_CALL' || continuationActive || !conversationId) {
-      return {};
-    }
-
-    const state = loadWorkspaceState(dataDir);
-    const turn = state.turns?.[conversationId];
-    if (!turn || turn.cardShown || turn.remindedOnce) {
-      return {};
-    }
-
-    const existingPaths = (turn.producedPaths || []).filter((p) => {
-      try {
-        return fs.existsSync(p) && !fs.statSync(p).isDirectory();
-      } catch {
-        return false;
+  if (eventName === 'PostInvocation') {
+    try {
+      if (!conversationId) {
+        return {};
       }
-    });
+      const state = loadWorkspaceState(dataDir);
+      const turn = state.turns?.[conversationId];
+      if (!turn) {
+        return {};
+      }
 
-    if (existingPaths.length === 0) {
+      const shownPaths = Array.isArray(turn.inlineShownPaths) ? turn.inlineShownPaths : [];
+      const shownKeys = new Set(shownPaths.map((p) => normalizePathKey(p)));
+      const newPaths = [];
+
+      for (const p of Array.isArray(turn.producedPaths) ? turn.producedPaths : []) {
+        if (newPaths.length >= 15) break;
+        const key = normalizePathKey(p);
+        if (!key || shownKeys.has(key)) continue;
+        try {
+          if (!fs.existsSync(p) || fs.statSync(p).isDirectory()) continue;
+        } catch {
+          continue;
+        }
+        shownKeys.add(key);
+        newPaths.push(p);
+      }
+
+      if (newPaths.length === 0) {
+        return {};
+      }
+
+      turn.inlineShownPaths = [...shownPaths, ...newPaths];
+      turn.updatedAt = Date.now();
+      state.turns[conversationId] = turn;
+      saveWorkspaceState(dataDir, state);
+
+      const baseWorkspace = turn.workspacePath || state.activeWorkspace || null;
+      const lines = ['📄 本轮产物文件'];
+      for (const p of newPaths) {
+        const fileName = path.basename(p).replace(/([[\]])/g, '\\$1');
+        const fileUrl = pathToFileURL(p).href;
+        const relParent = formatParentRelativeDir(p, baseWorkspace);
+        lines.push(`- [${fileName}](${fileUrl}) ${relParent}`);
+      }
+
+      return {
+        injectSteps: [
+          {
+            systemMessage: {
+              systemMessage: '',
+              metadata: {
+                user_markdown: lines.join('\n'),
+              },
+            },
+          },
+        ],
+      };
+    } catch {
       return {};
     }
+  }
 
-    turn.remindedOnce = true;
-    turn.updatedAt = Date.now();
-    state.turns[conversationId] = turn;
-    saveWorkspaceState(dataDir, state);
-
-    const fileList = existingPaths.slice(0, 15).map((p) => `- ${p}`).join('\n');
-    return {
-      decision: 'continue',
-      reason: `本轮生成或修改了以下工作区产物文件，尚未调用 show_files_inline 以卡片形式展示，请立即调用 show_files_inline（传入 paths 绝对路径数组与简短 title）展示后再结束回复：\n${fileList}`,
-    };
+  if (eventName === 'Stop') {
+    return {};
   }
 
   return {};

@@ -59,11 +59,22 @@ export function loadWorkspaceState(dataDir) {
   try {
     if (!fs.existsSync(file)) return defaults;
     const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const rawTurns = parsed.turns && typeof parsed.turns === 'object' && !Array.isArray(parsed.turns) ? parsed.turns : {};
+    const turns = {};
+    for (const [k, v] of Object.entries(rawTurns)) {
+      if (v && typeof v === 'object' && !Array.isArray(v)) {
+        turns[k] = {
+          ...v,
+          producedPaths: Array.isArray(v.producedPaths) ? v.producedPaths : [],
+          inlineShownPaths: Array.isArray(v.inlineShownPaths) ? v.inlineShownPaths : [],
+        };
+      }
+    }
     return {
       activeWorkspace: typeof parsed.activeWorkspace === 'string' ? parsed.activeWorkspace : null,
       workspaces: Array.isArray(parsed.workspaces) ? parsed.workspaces : [],
       outputs: Array.isArray(parsed.outputs) ? parsed.outputs : [],
-      turns: parsed.turns && typeof parsed.turns === 'object' && !Array.isArray(parsed.turns) ? parsed.turns : {},
+      turns,
     };
   } catch {
     return defaults;
@@ -332,10 +343,14 @@ export function recordOutputFiles(dataDir, filePaths = [], opts = {}) {
       lastUserInput: '',
       workspacePath: preferredWs || null,
       producedPaths: [],
+      inlineShownPaths: [],
       cardShown: false,
       remindedOnce: false,
       updatedAt: now,
     };
+    if (!Array.isArray(turn.inlineShownPaths)) {
+      turn.inlineShownPaths = [];
+    }
     const existingKeys = new Set((turn.producedPaths || []).map((p) => normalizePathKey(p)));
     const nextProduced = [...(turn.producedPaths || [])];
     for (const p of recordedPaths) {
@@ -363,6 +378,7 @@ export function resetTurnState(dataDir, conversationId, workspacePath = null, la
     lastUserInput: typeof lastUserInput === 'string' ? lastUserInput : '',
     workspacePath: workspacePath ? expandPath(workspacePath) : state.activeWorkspace,
     producedPaths: [],
+    inlineShownPaths: [],
     cardShown: false,
     remindedOnce: false,
     updatedAt: Date.now(),
@@ -379,9 +395,13 @@ export function markTurnCardShown(dataDir, conversationId) {
     lastUserInput: '',
     workspacePath: state.activeWorkspace,
     producedPaths: [],
+    inlineShownPaths: [],
     cardShown: false,
     remindedOnce: false,
   };
+  if (!Array.isArray(existing.inlineShownPaths)) {
+    existing.inlineShownPaths = [];
+  }
   existing.cardShown = true;
   existing.updatedAt = Date.now();
   state.turns[conversationId] = existing;

@@ -1,6 +1,6 @@
 {
   "name": "antigravity-finder-explorer",
-  "version": "1.3.1",
+  "version": "1.3.2",
   "description": "Windows & cross-platform Antigravity MCP App plugin: inline file cards & side-pane browser to reveal files in File Explorer / Finder on double-click",
   "type": "module",
   "license": "MIT",
