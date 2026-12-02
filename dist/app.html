@@ -990,7 +990,7 @@
         renderAll();
       }
 
-      async function loadDirectory(targetPath) {
+      async function loadDirectory(targetPath, opts = {}) {
         try {
           const res = await callServerTool('list_directory', {
             path: targetPath || state.currentPath,
@@ -1001,11 +1001,11 @@
           });
           handleStructuredPayload(res.structuredContent);
         } catch (err) {
-          showToast(err.message, true);
+          if (!opts.silent) showToast(err.message, true);
         }
       }
 
-      async function loadArtifacts() {
+      async function loadArtifacts(opts = {}) {
         try {
           const res = await callServerTool('get_recent_artifacts', {
             scope: state.artifactScope,
@@ -1015,7 +1015,28 @@
           });
           handleStructuredPayload(res.structuredContent);
         } catch (err) {
-          showToast(err.message, true);
+          if (!opts.silent) showToast(err.message, true);
+        }
+      }
+
+      let lastAutoRefreshAt = 0;
+      let isAutoRefreshing = false;
+      async function refreshActiveViewSilent(minIntervalMs = 800) {
+        if (!state.connected || state.editingPath || isAutoRefreshing) return;
+        const now = Date.now();
+        if (now - lastAutoRefreshAt < minIntervalMs) return;
+        lastAutoRefreshAt = now;
+        isAutoRefreshing = true;
+        try {
+          if (state.mode === 'directory') {
+            if (state.currentPath) {
+              await loadDirectory(state.currentPath, { silent: true });
+            }
+          } else {
+            await loadArtifacts({ silent: true });
+          }
+        } finally {
+          isAutoRefreshing = false;
         }
       }
 
@@ -1574,6 +1595,22 @@
         }
       });
 
+      // Auto-refresh when returning to or hovering back into the side-pane browser
+      window.addEventListener('focus', () => {
+        refreshActiveViewSilent(800);
+      });
+      window.addEventListener('pageshow', () => {
+        refreshActiveViewSilent(800);
+      });
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') {
+          refreshActiveViewSilent(800);
+        }
+      });
+      document.addEventListener('pointerenter', () => {
+        refreshActiveViewSilent(2500);
+      });
+
       if (typeof ResizeObserver !== 'undefined') {
         const ro = new ResizeObserver(() => {
           postToHost({
@@ -1592,7 +1629,7 @@
         try {
           const initResult = await sendRequest('ui/initialize', {
             protocolVersion: '2026-01-26',
-            appInfo: { name: 'Finder Explorer', version: '1.3.1' },
+            appInfo: { name: 'Finder Explorer', version: '1.4.0' },
             appCapabilities: {},
           });
           if (initResult && initResult.hostContext) {

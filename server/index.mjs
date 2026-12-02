@@ -20,7 +20,6 @@ import {
   isIgnoredWorkspaceDir,
   isNoiseOutputPath,
   loadWorkspaceState,
-  recordOutputFiles,
   resolvePluginDataDir,
 } from './workspace-store.mjs';
 
@@ -29,9 +28,8 @@ const __dirname = path.dirname(__filename);
 const PLUGIN_ROOT = path.resolve(__dirname, '..');
 
 export const APP_URI = 'ui://finder-explorer/app.html';
-export const INLINE_URI = 'ui://finder-explorer/inline.html';
 export const APP_MIME_TYPE = 'text/html;profile=mcp-app';
-export const SERVER_INFO = { name: 'finder-explorer', version: '1.3.1' };
+export const SERVER_INFO = { name: 'finder-explorer', version: '1.4.0' };
 
 const SKIP_SCAN_DIRS = new Set([
   '.git',
@@ -604,135 +602,6 @@ function readAppHtml() {
   return fs.readFileSync(htmlPath, 'utf8');
 }
 
-function readInlineHtml() {
-  const htmlPath = process.env.FINDER_EXPLORER_INLINE_HTML || path.join(PLUGIN_ROOT, 'dist', 'inline.html');
-  return fs.readFileSync(htmlPath, 'utf8');
-}
-
-export function buildInlineItems(args = {}) {
-  const rawPaths = Array.isArray(args.paths) ? args.paths.filter((p) => typeof p === 'string' && p.trim()) : [];
-  if (rawPaths.length > 0) {
-    const items = [];
-    const existingFiles = [];
-    for (const raw of rawPaths.slice(0, 50)) {
-      const resolved = expandPath(raw);
-      if (!resolved) continue;
-      let exists = false;
-      let isDirectory = false;
-      let isSymlink = false;
-      let size = 0;
-      let mtimeMs = 0;
-      try {
-        const lstat = fs.lstatSync(resolved);
-        exists = true;
-        isSymlink = lstat.isSymbolicLink();
-        size = lstat.size;
-        mtimeMs = lstat.mtimeMs;
-        isDirectory = lstat.isDirectory();
-        if (isSymlink) {
-          try {
-            const st = fs.statSync(resolved);
-            isDirectory = st.isDirectory();
-            if (!isDirectory) size = st.size;
-          } catch {
-            // Broken symlink
-          }
-        }
-        if (!isDirectory) {
-          existingFiles.push(resolved);
-        }
-      } catch {
-        exists = false;
-      }
-      items.push({
-        name: path.basename(resolved) || resolved,
-        path: resolved,
-        parentDir: path.dirname(resolved),
-        exists,
-        isDirectory,
-        isSymlink,
-        size,
-        mtimeMs,
-        ext: isDirectory ? '' : path.extname(resolved).toLowerCase(),
-      });
-    }
-
-    if (existingFiles.length > 0) {
-      recordOutputFiles(EFFECTIVE_DATA_DIR, existingFiles, {
-        source: 'inline_card',
-        markTurnProduced: false,
-      });
-    }
-
-    return {
-      title: args.title || '产出文件列表',
-      sourceDir: items[0]?.parentDir || null,
-      items,
-      platform: getPlatformInfo(),
-    };
-  }
-
-  if (args.directory) {
-    const targetDir = resolveDefaultPath(args.directory);
-    const listing = readDirectoryEntries(targetDir, {
-      showHidden: appState.showHidden,
-      sortBy: 'mtime',
-      sortDir: 'desc',
-      limit: 30,
-    });
-    return {
-      title: args.title || `目录：${path.basename(listing.currentPath) || listing.currentPath}`,
-      sourceDir: listing.currentPath,
-      items: listing.entries.map((e) => ({
-        ...e,
-        parentDir: listing.currentPath,
-        exists: true,
-      })),
-      platform: getPlatformInfo(),
-    };
-  }
-
-  const wsRecent = collectWorkspaceOutputs({ scope: 'workspace', limit: 15 });
-  if (wsRecent.items.length > 0) {
-    return {
-      title: args.title || `工作区最近产出（${path.basename(wsRecent.selectedWorkspace || '') || '当前工作区'}）`,
-      sourceDir: wsRecent.selectedWorkspace || wsRecent.activeWorkspace,
-      items: wsRecent.items.map((item) => ({
-        name: item.name,
-        path: item.path,
-        parentDir: path.dirname(item.path),
-        exists: true,
-        isDirectory: false,
-        isSymlink: false,
-        size: item.size,
-        mtimeMs: item.mtimeMs,
-        ext: item.ext,
-        subLabel: item.relativePath,
-      })),
-      platform: getPlatformInfo(),
-    };
-  }
-
-  const recent = collectBrainArtifacts({ limit: 15 });
-  return {
-    title: args.title || '最近对话 Artifact 文件',
-    sourceDir: recent.brainDir,
-    items: recent.items.map((item) => ({
-      name: item.name,
-      path: item.path,
-      parentDir: path.dirname(item.path),
-      exists: true,
-      isDirectory: false,
-      isSymlink: false,
-      size: item.size,
-      mtimeMs: item.mtimeMs,
-      ext: item.ext,
-      subLabel: item.relativePath,
-    })),
-    platform: getPlatformInfo(),
-  };
-}
-
 const platformMeta = getPlatformInfo();
 const browserEntryTitle = platformMeta.isWindows ? '文件资源管理器' : 'Finder 浏览器';
 
@@ -774,35 +643,6 @@ export const TOOLS = [
           { type: 'aux_pane', title: browserEntryTitle },
           { type: 'global', title: browserEntryTitle },
         ],
-      },
-    },
-  },
-  {
-    name: 'show_files_inline',
-    title: '消息内嵌文件卡片',
-    description:
-      `直接在对话消息列表内渲染可交互的文件列表卡片，用户在聊天中双击任意文件即可弹出系统${platformMeta.fileManagerName}（${platformMeta.openHint}）并高亮选中该文件。`,
-    inputSchema: {
-      type: 'object',
-      properties: {
-        paths: {
-          type: 'array',
-          items: { type: 'string' },
-          description: '要在消息卡片中展示的文件或目录绝对路径列表',
-        },
-        directory: {
-          type: 'string',
-          description: '可选：未传 paths 时列出指定目录下的文件',
-        },
-        title: {
-          type: 'string',
-          description: '可选：卡片标题，例如“已生成文件”',
-        },
-      },
-    },
-    _meta: {
-      ui: {
-        resourceUri: INLINE_URI,
       },
     },
   },
@@ -922,19 +762,6 @@ export const TOOLS = [
 
 export async function handleToolCall(name, args = {}) {
   const currentPlatform = getPlatformInfo();
-
-  if (name === 'show_files_inline') {
-    const inlineData = buildInlineItems(args);
-    return {
-      content: [
-        {
-          type: 'text',
-          text: `已在消息中展示 ${inlineData.items.length} 个文件（${inlineData.title}），双击任意文件即可在${currentPlatform.fileManagerName}中定位显示。`,
-        },
-      ],
-      structuredContent: inlineData,
-    };
-  }
 
   if (name === 'open_finder_browser') {
     const mode = args.mode === 'artifacts' ? 'artifacts' : 'directory';
@@ -1185,17 +1012,6 @@ export async function handleMessage(msg) {
               },
             },
           },
-          {
-            uri: INLINE_URI,
-            name: '消息内嵌文件卡片',
-            description: `在对话消息流中直接展示文件列表，双击任意文件弹出系统${platformMeta.fileManagerName}定位显示`,
-            mimeType: APP_MIME_TYPE,
-            _meta: {
-              ui: {
-                prefersBorder: true,
-              },
-            },
-          },
         ],
       });
       return;
@@ -1203,12 +1019,11 @@ export async function handleMessage(msg) {
 
     if (method === 'resources/read') {
       const uri = params?.uri;
-      if (uri !== APP_URI && uri !== INLINE_URI) {
+      if (uri !== APP_URI) {
         sendError(id, -32602, `Resource not found: ${uri}`);
         return;
       }
-      const isInline = uri === INLINE_URI;
-      const html = isInline ? readInlineHtml() : readAppHtml();
+      const html = readAppHtml();
       sendResponse(id, {
         contents: [
           {
@@ -1217,7 +1032,7 @@ export async function handleMessage(msg) {
             text: html,
             _meta: {
               ui: {
-                prefersBorder: isInline,
+                prefersBorder: false,
               },
             },
           },

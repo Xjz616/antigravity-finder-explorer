@@ -66,7 +66,6 @@ export function loadWorkspaceState(dataDir) {
         turns[k] = {
           ...v,
           producedPaths: Array.isArray(v.producedPaths) ? v.producedPaths : [],
-          inlineShownPaths: Array.isArray(v.inlineShownPaths) ? v.inlineShownPaths : [],
         };
       }
     }
@@ -343,14 +342,8 @@ export function recordOutputFiles(dataDir, filePaths = [], opts = {}) {
       lastUserInput: '',
       workspacePath: preferredWs || null,
       producedPaths: [],
-      inlineShownPaths: [],
-      cardShown: false,
-      remindedOnce: false,
       updatedAt: now,
     };
-    if (!Array.isArray(turn.inlineShownPaths)) {
-      turn.inlineShownPaths = [];
-    }
     const existingKeys = new Set((turn.producedPaths || []).map((p) => normalizePathKey(p)));
     const nextProduced = [...(turn.producedPaths || [])];
     for (const p of recordedPaths) {
@@ -378,33 +371,9 @@ export function resetTurnState(dataDir, conversationId, workspacePath = null, la
     lastUserInput: typeof lastUserInput === 'string' ? lastUserInput : '',
     workspacePath: workspacePath ? expandPath(workspacePath) : state.activeWorkspace,
     producedPaths: [],
-    inlineShownPaths: [],
-    cardShown: false,
-    remindedOnce: false,
     updatedAt: Date.now(),
   };
   state.turns = pruneTurns(state.turns);
-  saveWorkspaceState(dataDir, state);
-  return state;
-}
-
-export function markTurnCardShown(dataDir, conversationId) {
-  if (!conversationId) return loadWorkspaceState(dataDir);
-  const state = loadWorkspaceState(dataDir);
-  const existing = state.turns[conversationId] || {
-    lastUserInput: '',
-    workspacePath: state.activeWorkspace,
-    producedPaths: [],
-    inlineShownPaths: [],
-    cardShown: false,
-    remindedOnce: false,
-  };
-  if (!Array.isArray(existing.inlineShownPaths)) {
-    existing.inlineShownPaths = [];
-  }
-  existing.cardShown = true;
-  existing.updatedAt = Date.now();
-  state.turns[conversationId] = existing;
   saveWorkspaceState(dataDir, state);
   return state;
 }

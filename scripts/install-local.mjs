@@ -8,7 +8,12 @@ const rootDir = path.resolve(__dirname, '..');
 const targetDir = path.join(os.homedir(), '.gemini', 'config', 'plugins', 'finder-explorer');
 
 const RUNTIME_FILES = ['plugin.json', 'mcp_config.json', 'hooks.json', 'README.md', 'LICENSE'];
-const RUNTIME_DIRS = ['assets', 'server', 'dist', 'rules', 'examples'];
+const RUNTIME_DIRS = ['assets', 'server', 'dist'];
+const OBSOLETE_PATHS = [
+  path.join('dist', 'inline.html'),
+  path.join('rules', 'AGENTS.md'),
+  'examples',
+];
 
 function copyDirRecursive(src, dest) {
   fs.mkdirSync(dest, { recursive: true });
@@ -21,6 +26,11 @@ function copyDirRecursive(src, dest) {
       fs.copyFileSync(srcPath, destPath);
     }
   }
+}
+
+function removeIfExists(targetPath) {
+  if (!fs.existsSync(targetPath)) return;
+  fs.rmSync(targetPath, { recursive: true, force: true });
 }
 
 function installLocal() {
@@ -43,6 +53,10 @@ function installLocal() {
     if (fs.existsSync(src)) {
       copyDirRecursive(src, path.join(targetDir, dir));
     }
+  }
+
+  for (const rel of OBSOLETE_PATHS) {
+    removeIfExists(path.join(targetDir, rel));
   }
 
   console.log(`[install:local] 已将 finder-explorer 插件安装到: ${targetDir}`);

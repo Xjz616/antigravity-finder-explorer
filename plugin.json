@@ -1,8 +1,8 @@
 {
   "name": "finder-explorer",
   "displayName": "文件资源管理器",
-  "description": "Antigravity 文件资源管理器插件（Windows 原生适配，兼容 macOS/Linux）：自动识别并按各自工作区归档真实产物，支持产出后自动以消息流内嵌文件卡片展示，以及在侧边栏浏览工作区、磁盘驱动器与对话 Artifact，双击任意文件即可在系统资源管理器中弹出并高亮定位。",
-  "version": "1.3.2",
+  "description": "Antigravity 侧边栏文件资源管理器插件（Windows 原生适配，兼容 macOS/Linux）：零模型消耗自动追踪各工作区真实产物并切回自动刷新，双击任意文件即可弹出系统资源管理器高亮定位，支持默认应用打开与系统剪贴板复制路径。",
+  "version": "1.4.0",
   "author": {
     "name": "Xjz616",
     "url": "https://github.com/Xjz616"
@@ -11,8 +11,8 @@
   "repository": "https://github.com/Xjz616/antigravity-finder-explorer",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
-    "在消息里展示最近生成的 Antigravity 产出文件卡片",
-    "打开文件资源管理器面板，查看工作区和最近产出文件",
+    "打开文件资源管理器侧边栏，查看当前工作区文件",
+    "打开文件资源管理器查看最近工作区产出",
     "在资源管理器中定位当前工作区的文件"
   ]
 }

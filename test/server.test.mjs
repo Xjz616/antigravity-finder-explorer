@@ -230,7 +230,8 @@ test('MCP server end-to-end stdio protocol test', async () => {
     await rpc('ping');
 
     const toolsRes = await rpc('tools/list');
-    assert.equal(toolsRes.tools.length, 8);
+    assert.equal(toolsRes.tools.length, 7);
+    assert.equal(toolsRes.tools.some((t) => t.name === 'show_files_inline'), false);
     const openTool = toolsRes.tools.find((t) => t.name === 'open_finder_browser');
     assert.equal(openTool._meta.ui.resourceUri, 'ui://finder-explorer/app.html');
     assert.equal(openTool._meta['com.google.antigravity/ui'].entrypoints.length, 2);
@@ -238,15 +239,14 @@ test('MCP server end-to-end stdio protocol test', async () => {
     assert.deepEqual(clipTool._meta.ui.visibility, ['app']);
 
     const resourcesRes = await rpc('resources/list');
-    assert.equal(resourcesRes.resources.length, 2);
+    assert.equal(resourcesRes.resources.length, 1);
+    assert.equal(resourcesRes.resources[0].uri, 'ui://finder-explorer/app.html');
 
     const appHtmlRes = await rpc('resources/read', { uri: 'ui://finder-explorer/app.html' });
     assert.equal(appHtmlRes.contents[0].mimeType, 'text/html;profile=mcp-app');
     assert.ok(appHtmlRes.contents[0].text.includes('split(/[\\\\/]/)'));
-
-    const inlineHtmlRes = await rpc('resources/read', { uri: 'ui://finder-explorer/inline.html' });
-    assert.equal(inlineHtmlRes.contents[0]._meta.ui.prefersBorder, true);
-    assert.ok(inlineHtmlRes.contents[0].text.includes('open_in_system'));
+    assert.ok(appHtmlRes.contents[0].text.includes('visibilitychange'));
+    assert.ok(appHtmlRes.contents[0].text.includes('refreshActiveViewSilent'));
 
     const browserRes = await rpc('tools/call', {
       name: 'open_finder_browser',
@@ -258,13 +258,6 @@ test('MCP server end-to-end stdio protocol test', async () => {
     if (process.platform === 'win32') {
       assert.equal(namesDefault.includes('desktop.ini'), false);
     }
-
-    const inlineRes = await rpc('tools/call', {
-      name: 'show_files_inline',
-      arguments: { paths: [path.join(workDir, 'hello.md')], title: '测试卡片' },
-    });
-    assert.equal(inlineRes.structuredContent.items.length, 1);
-    assert.equal(inlineRes.structuredContent.items[0].exists, true);
 
     const listRes = await rpc('tools/call', {
       name: 'list_directory',
@@ -351,7 +344,7 @@ test('workspace-store deduplicates workspaces, ignores brain/system dirs, and re
   }
 });
 
-test('hook.mjs tracks workspaces, injects PostInvocation user_markdown once, and keeps Stop non-blocking', () => {
+test('hook.mjs syncs workspaces and outputs silently without injecting messages or blocking Stop', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-hook-test-'));
   const dataDir = path.join(tmpDir, 'data');
   const wsA = path.join(tmpDir, 'ws-a');
@@ -388,29 +381,11 @@ test('hook.mjs tracks workspaces, injects PostInvocation user_markdown once, and
       {},
     );
 
-    const post1 = handleHookPayload({
-      hookEventName: 'PostInvocation',
-      conversationId: convId,
-    }, { dataDir, pluginRoot: REPO_ROOT });
-    assert.equal(Array.isArray(post1.injectSteps), true);
-    assert.equal(post1.injectSteps.length, 1);
-    assert.equal(post1.injectSteps[0].systemMessage.systemMessage, '');
-    const md = post1.injectSteps[0].systemMessage.metadata.user_markdown;
-    assert.ok(md.startsWith('📄 本轮产物文件\n'));
-    assert.ok(md.includes('[my report.md](file:///'));
-    assert.ok(md.includes('my%20workspace/sub%20dir/my%20report.md'));
-    assert.ok(md.endsWith(' sub dir'));
-
-    // Second PostInvocation must not duplicate already-shown files
+    // PostInvocation and Stop never inject messages or continue turns
     assert.deepEqual(
-      handleHookPayload({
-        hookEventName: 'PostInvocation',
-        conversationId: convId,
-      }, { dataDir, pluginRoot: REPO_ROOT }),
+      handleHookPayload({ hookEventName: 'PostInvocation', conversationId: convId }, { dataDir, pluginRoot: REPO_ROOT }),
       {},
     );
-
-    // Stop must never block termination with continue
     assert.deepEqual(
       handleHookPayload({
         hookEventName: 'Stop',
@@ -421,15 +396,12 @@ test('hook.mjs tracks workspaces, injects PostInvocation user_markdown once, and
       {},
     );
 
-    // Backward compatibility with legacy workspace-state.json missing inlineShownPaths
-    const statePath = path.join(dataDir, 'workspace-state.json');
-    const rawState = JSON.parse(fs.readFileSync(statePath, 'utf8'));
-    delete rawState.turns[convId].inlineShownPaths;
-    fs.writeFileSync(statePath, JSON.stringify(rawState, null, 2), 'utf8');
-    const compatState = loadWorkspaceState(dataDir);
-    assert.deepEqual(compatState.turns[convId].inlineShownPaths, []);
+    const wsState = loadWorkspaceState(dataDir);
+    assert.equal(normalizePathKey(wsState.activeWorkspace), normalizePathKey(wsB));
+    assert.ok(wsState.outputs.some((o) => normalizePathKey(o.path) === normalizePathKey(outB) && o.source === 'hook'));
+    assert.ok(wsState.turns[convId].producedPaths.some((p) => normalizePathKey(p) === normalizePathKey(outB)));
 
-    // New turn resets producedPaths & inlineShownPaths, and show_files_inline still marks cardShown
+    // New turn resets producedPaths while keeping workspace outputs tracked
     handleHookPayload({
       hookEventName: 'PreInvocation',
       workspacePaths: [wsB],
@@ -438,19 +410,8 @@ test('hook.mjs tracks workspaces, injects PostInvocation user_markdown once, and
       lastUserInput: 'second turn',
     }, { dataDir, pluginRoot: REPO_ROOT });
     const resetState = loadWorkspaceState(dataDir);
-    assert.deepEqual(resetState.turns[convId].inlineShownPaths, []);
-
-    handleHookPayload({
-      hookEventName: 'PostToolUse',
-      workspacePaths: [wsB],
-      conversationId: convId,
-      toolCall: { name: 'mcp_finder-explorer_finder_show_files_inline', args: { paths: [outB] } },
-    }, { dataDir, pluginRoot: REPO_ROOT });
-
-    const wsState = loadWorkspaceState(dataDir);
-    assert.equal(wsState.turns[convId].cardShown, true);
-    assert.equal(normalizePathKey(wsState.activeWorkspace), normalizePathKey(wsB));
-    assert.ok(wsState.outputs.some((o) => normalizePathKey(o.path) === normalizePathKey(outB)));
+    assert.deepEqual(resetState.turns[convId].producedPaths, []);
+    assert.ok(resetState.outputs.some((o) => normalizePathKey(o.path) === normalizePathKey(outB)));
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -525,9 +486,18 @@ test('MCP server prioritizes activeWorkspace and separates outputs across worksp
     assert.ok(allOut.structuredContent.artifacts.items.some((i) => i.name === 'alpha.md'));
     assert.ok(allOut.structuredContent.artifacts.items.some((i) => i.name === 'beta.md'));
 
-    await rpc('tools/call', { name: 'show_files_inline', arguments: { paths: [fileA] } });
-    const wsStateAfter = loadWorkspaceState(dataDir);
-    assert.ok(wsStateAfter.outputs.some((o) => normalizePathKey(o.path) === normalizePathKey(fileA) && o.source === 'inline_card'));
+    // Hook PostToolUse syncs fileA and it shows up as tracked output in workspace A
+    handleHookPayload({
+      hookEventName: 'PostToolUse',
+      workspacePaths: [wsA],
+      conversationId: 'c1',
+      toolCall: { name: 'write_file', args: { Path: fileA } },
+    }, { dataDir, pluginRoot: REPO_ROOT });
+    const wsAOut = await rpc('tools/call', {
+      name: 'get_recent_artifacts',
+      arguments: { scope: 'workspace', workspacePath: wsA },
+    });
+    assert.ok(wsAOut.structuredContent.artifacts.items.some((i) => i.name === 'alpha.md' && i.isTrackedOutput === true));
 
     child.stdin.end();
     await new Promise((resolve) => child.once('exit', resolve));
